@@ -196,7 +196,7 @@ func (s *ServerGroup) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	for k, v := range s.headers {
 		r.Header.Set(k, v)
-		logrus.Tracef("Set ServerGroup custom header %s: %s", k, v)
+		logrus.Tracef("Set ServerGroup custom header %s", k)
 	}
 	// Ensure Body is non-nil so downstream transports (e.g. SigV4) that
 	// unconditionally read the body don't panic on GET requests.

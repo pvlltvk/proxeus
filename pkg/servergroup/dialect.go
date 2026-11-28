@@ -244,7 +244,7 @@ func (c *Config) queryParams() url.Values {
 		params = c.VictoriaMetrics.queryParams()
 	}
 	for k, v := range c.QueryParams {
-		params.Set(k, v)
+		params.Set(k, string(v))
 	}
 	return params
 }
@@ -262,7 +262,7 @@ func (c *Config) httpHeaders() map[string]string {
 		headers["X-Scope-OrgID"] = c.Mimir.Tenant
 	}
 	for k, v := range c.HTTPClientHeaders {
-		headers[k] = v
+		headers[k] = string(v)
 	}
 	return headers
 }
