@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	config_util "github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
 
 	proxyconfig "github.com/pvlltvk/proxeus/pkg/config"
@@ -280,7 +281,7 @@ func TestProber_CardinalityBackendsCarryScope(t *testing.T) {
 			ServerGroups: []*servergroup.Config{{
 				Name:            "vm",
 				BackendType:     servergroup.BackendVictoriaMetrics,
-				QueryParams:     map[string]string{"tenant": "7"},
+				QueryParams:     map[string]config_util.Secret{"tenant": "7"},
 				InjectMatchers:  []string{`cluster="a"`},
 				VictoriaMetrics: &servergroup.VictoriaMetricsConfig{ExtraFilters: []string{`{env="prod"}`}},
 			}},
