@@ -5,9 +5,20 @@ Prometheus-compatible backends.
 
 ## Install
 
+From the OCI registry (published on every `v*` release):
+
+```sh
+helm install proxeus oci://ghcr.io/pvlltvk/charts/proxeus --version <chart version> -f my-values.yaml
+```
+
+Or from a checkout:
+
 ```sh
 helm install proxeus ./deploy/k8s/helm-charts/proxeus -f my-values.yaml
 ```
+
+Each release bumps the chart `version` along with `appVersion`; a published version
+is never overwritten.
 
 ## Configuration
 
