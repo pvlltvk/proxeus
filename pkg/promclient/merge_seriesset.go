@@ -152,10 +152,10 @@ func mergeAntiAffinity(antiAffinity model.Time, dynamic bool, preferMax bool) st
 	}
 }
 
-// sortedSeriesSet materializes ss and returns it sorted by labels, which
+// SortedSeriesSet materializes ss and returns it sorted by labels, which
 // storage.NewMergeSeriesSet requires of its inputs. Warnings and errors are
 // preserved.
-func sortedSeriesSet(ss storage.SeriesSet) storage.SeriesSet {
+func SortedSeriesSet(ss storage.SeriesSet) storage.SeriesSet {
 	var series []storage.Series
 	for ss.Next() {
 		series = append(series, ss.At())
@@ -179,7 +179,7 @@ func MergeSeriesSets(antiAffinity model.Time, dynamic bool, preferMax bool, sets
 	}
 	sorted := make([]storage.SeriesSet, len(sets))
 	for i, s := range sets {
-		sorted[i] = sortedSeriesSet(s)
+		sorted[i] = SortedSeriesSet(s)
 	}
 	// limit 0 = unlimited; the merge func applies anti-affinity to same-labeled
 	// series across the sets.
