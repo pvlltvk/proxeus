@@ -164,7 +164,7 @@ type Config struct {
 	// (see https://github.com/jacksontj/promxy/issues/202)
 	// These are applied after the params derived from the dialect block above,
 	// so they win on key conflict.
-	QueryParams map[string]string `yaml:"query_params"`
+	QueryParams map[string]config_util.Secret `yaml:"query_params"`
 	// TODO cache this as a model.Time after unmarshal
 	// AntiAffinity defines how large of a gap in the timeseries will cause proxeus
 	// to merge series from 2 hosts in a server_group. This required for a couple reasons
@@ -279,7 +279,7 @@ type Config struct {
 	// (see https://github.com/jacksontj/promxy/issues/643)
 	// These are applied after the headers derived from the dialect block, so
 	// they win on key conflict.
-	HTTPClientHeaders map[string]string `yaml:"http_headers"`
+	HTTPClientHeaders map[string]config_util.Secret `yaml:"http_headers"`
 
 	// AlignQueryRangeWithStep declares that this backend snaps query_range results
 	// to the epoch step grid (k*step), as Mimir/Cortex do by default. When set,
