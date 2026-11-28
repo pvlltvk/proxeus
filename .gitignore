@@ -6,6 +6,7 @@ cmd/fakeprom/fakeprom
 build/*
 .idea
 .claude
+.playwright-mcp/
 /debug
 /.policy.yml
 /tmp/
