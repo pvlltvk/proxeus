@@ -175,6 +175,13 @@ cd proxeus/cmd/proxeus && go build -tags netgo
 ./proxeus --config=config.yaml --bind-addr=:8082
 ```
 
+On Kubernetes, install the Helm chart from GHCR
+(see the [chart README](deploy/k8s/helm-charts/proxeus/README.md)):
+
+```sh
+helm install proxeus oci://ghcr.io/pvlltvk/charts/proxeus --version <chart version> -f my-values.yaml
+```
+
 A commented example config lives at [`cmd/proxeus/config.yaml`](cmd/proxeus/config.yaml).
 
 ### Minimal config
