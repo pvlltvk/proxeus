@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/api"
+	config_util "github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/discovery/targetgroup"
 	"github.com/prometheus/prometheus/model/labels"
@@ -482,7 +483,7 @@ func TestDialectHeadersOnRequest(t *testing.T) {
 			cfg: &Config{
 				BackendType:       BackendCortex,
 				Mimir:             &MimirConfig{Tenant: "tenant-a"},
-				HTTPClientHeaders: map[string]string{"X-Scope-OrgID": "tenant-b"},
+				HTTPClientHeaders: map[string]config_util.Secret{"X-Scope-OrgID": "tenant-b"},
 			},
 			wantTenant: "tenant-b",
 		},
@@ -589,5 +590,83 @@ func TestDialectVMRawFetch(t *testing.T) {
 				t.Fatalf("raw fetch hit %q, want %q", gotPath, tt.wantPath)
 			}
 		})
+	}
+}
+
+func TestGenericMapsRedactedInMarshal(t *testing.T) {
+	cfg := Config{
+		HTTPClientHeaders: map[string]config_util.Secret{"Authorization": "Bearer hunter2"},
+		QueryParams:       map[string]config_util.Secret{"token": "hunter3"},
+	}
+
+	out, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("failed to marshal: %v", err)
+	}
+
+	got := string(out)
+	for _, leaked := range []string{"hunter2", "hunter3"} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("secret %q leaked into marshaled config:\n%s", leaked, got)
+		}
+	}
+	for _, want := range []string{"Authorization: <secret>", "token: <secret>"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in marshaled config:\n%s", want, got)
+		}
+	}
+}
+
+func TestGenericMapsReachBackend(t *testing.T) {
+	var gotHeaders http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header
+	}))
+	defer server.Close()
+
+	var cfg Config
+	err := yaml.Unmarshal([]byte(`
+backend_type: mimir
+mimir:
+  tenant: tenant-a
+http_headers:
+  Authorization: Bearer hunter2
+  X-Scope-OrgID: tenant-b
+query_params:
+  token: hunter3
+`), &cfg)
+	if err != nil {
+		t.Fatalf("failed to unmarshal: %v", err)
+	}
+	cfg.Scheme = "http"
+	cfg.HTTPConfig.DialTimeout = 200 * time.Millisecond
+
+	sg, err := NewServerGroup()
+	if err != nil {
+		t.Fatalf("failed to create servergroup: %v", err)
+	}
+	defer sg.Cancel()
+	if err := sg.ApplyConfig(&cfg); err != nil {
+		t.Fatalf("failed to apply config: %v", err)
+	}
+
+	req, err := http.NewRequest(http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatalf("failed to create request: %v", err)
+	}
+	resp, err := sg.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("failed to make request: %v", err)
+	}
+	resp.Body.Close()
+
+	if got := gotHeaders.Get("Authorization"); got != "Bearer hunter2" {
+		t.Fatalf("expected Authorization header, got %q", got)
+	}
+	if got := gotHeaders.Get("X-Scope-OrgID"); got != "tenant-b" {
+		t.Fatalf("expected generic header to win over mimir tenant, got %q", got)
+	}
+	if got := cfg.queryParams().Get("token"); got != "hunter3" {
+		t.Fatalf("expected query param token=hunter3, got %q", got)
 	}
 }
