@@ -273,3 +273,21 @@ func TestProber_CardinalityBackendsNilConfig(t *testing.T) {
 		t.Errorf("got %+v, want none", got)
 	}
 }
+
+func TestProber_CardinalityBackendsCarryScope(t *testing.T) {
+	cfg := &proxyconfig.Config{
+		ProxeusConfig: proxyconfig.ProxeusConfig{
+			ServerGroups: []*servergroup.Config{{
+				Name:            "vm",
+				BackendType:     servergroup.BackendVictoriaMetrics,
+				QueryParams:     map[string]string{"tenant": "7"},
+				InjectMatchers:  []string{`cluster="a"`},
+				VictoriaMetrics: &servergroup.VictoriaMetricsConfig{ExtraFilters: []string{`{env="prod"}`}},
+			}},
+		},
+	}
+	b := newProber(&stubStorage{cfg: cfg}).cardinalityBackends()[0]
+	if b.Params.Get("tenant") != "7" || len(b.Params["extra_filters"]) != 1 || len(b.InjectMatchers) != 1 || len(b.ExtraFilters) != 1 {
+		t.Errorf("backend = %+v, want params, inject matchers and extra filters from the config", b)
+	}
+}
