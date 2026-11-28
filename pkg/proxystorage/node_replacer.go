@@ -375,7 +375,10 @@ func (r *nodeReplacer) replaceAggregate(n *parser.AggregateExpr) (parser.Node, e
 		// so avg is reentrant and goes down as it stands. That keeps the
 		// backend's incremental mean, which -- unlike the sum() / count()
 		// rewrite below -- doesn't overflow on values near MaxFloat64.
-		if len(r.state.sgs) == 1 {
+		// That only holds when the group is one bucket: sharded targets
+		// return disjoint series that are unioned, and re-averaging their
+		// per-shard means weighs every shard equally.
+		if len(r.state.sgs) == 1 && r.state.sgs[0].SingleBucket() {
 			result, lossy = containsLossyHistogram(queryAggregate())
 			if lossy {
 				r.reason = reasonLossyHistogram

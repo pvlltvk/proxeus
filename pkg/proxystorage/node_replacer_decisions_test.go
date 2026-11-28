@@ -11,6 +11,8 @@ import (
 	v1 "github.com/prometheus/client_golang/api/prometheus/v1"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/discovery"
+	"github.com/prometheus/prometheus/discovery/targetgroup"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
@@ -497,6 +499,83 @@ func TestNodeReplacerDecisions(t *testing.T) {
 				start = time.Unix(decisionNow-600, 0)
 			}
 			stmt := &parser.EvalStmt{Expr: expr, Start: start, End: end, Interval: test.interval}
+
+			decisions, calls, err := inspectDecisions(t, ps, api, expr, stmt)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if diff := cmp.Diff(test.decisions, decisions); diff != "" {
+				t.Errorf("decisions mismatch:\n%s", diff)
+			}
+			if diff := cmp.Diff(test.calls, calls); diff != "" {
+				t.Errorf("downstream requests mismatch:\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestNodeReplacerDecisions_AvgSingleGroupBuckets pins that the whole-avg
+// shortcut for one server_group needs the group's targets to share their
+// labels. Targets that add different labels to their results are shards whose
+// series are unioned, so re-averaging per-shard means (avg(10, 2) = 6 for
+// 1 series at 10 and 3 at 2) would be wrong where sum()/count() gives 4.
+func TestNodeReplacerDecisions_AvgSingleGroupBuckets(t *testing.T) {
+	target := func(addr string, lbls model.LabelSet) *targetgroup.Group {
+		return &targetgroup.Group{Source: addr, Targets: []model.LabelSet{{model.AddressLabel: model.LabelValue(addr)}}, Labels: lbls}
+	}
+	tests := []struct {
+		name      string
+		groups    discovery.StaticConfig
+		decisions []string
+		calls     []string
+	}{
+		{
+			name:      "ha replicas keep the shortcut",
+			groups:    discovery.StaticConfig{target("a:9090", nil), target("b:9090", nil)},
+			decisions: []string{"aggregate/pushed/=1"},
+			calls:     []string{"Query[agg=true] avg(foo) @ 1700000000000"},
+		},
+		{
+			name: "shards use sum/count",
+			groups: discovery.StaticConfig{
+				target("a:9090", model.LabelSet{"shard": "a"}),
+				target("b:9090", model.LabelSet{"shard": "b"}),
+			},
+			decisions: []string{"aggregate/pushed/=3"},
+			calls: []string{
+				"Query[agg=true] sum(foo) @ 1700000000000",
+				"Query[agg=true] count(foo) @ 1700000000000",
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			sg, err := servergroup.NewServerGroup()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sg.Cancel()
+			cfg := servergroup.DefaultConfig
+			cfg.RemoteRead = true
+			cfg.ServiceDiscoveryConfigs = discovery.Configs{test.groups}
+			if err := sg.ApplyConfig(&cfg); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-sg.Ready:
+			case <-time.After(20 * time.Second):
+				t.Fatal("server group not ready")
+			}
+
+			expr, err := parser.ParseExpr("avg(foo)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			api := &recordingAPI{}
+			ps := newDecisionStorage(api, []*servergroup.ServerGroup{sg})
+			now := time.Unix(decisionNow, 0)
+			stmt := &parser.EvalStmt{Expr: expr, Start: now, End: now}
 
 			decisions, calls, err := inspectDecisions(t, ps, api, expr, stmt)
 			if err != nil {

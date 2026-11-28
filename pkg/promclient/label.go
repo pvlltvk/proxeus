@@ -67,11 +67,20 @@ type OrdinalLabelSets struct {
 // This is intended only for cross-group merges where each group has distinct
 // external labels. Within-group HA dedup must continue to use MergeLabelSets.
 func mergeLabelSetsDeterministic(inputs []OrdinalLabelSets, ignore map[model.LabelName]struct{}) ([]model.LabelSet, *promhttputil.DedupStats) {
+	return mergeLabelSetsHashed(inputs, ignore, model.LabelSet.FastFingerprint)
+}
+
+// mergeLabelSetsHashed is mergeLabelSetsDeterministic with the hash of the
+// reduced labelset injectable. Reduced labelsets that hash alike are only
+// treated as colliding when they are equal, so distinct ones are both kept.
+func mergeLabelSetsHashed(inputs []OrdinalLabelSets, ignore map[model.LabelName]struct{}, hash func(model.LabelSet) model.Fingerprint) ([]model.LabelSet, *promhttputil.DedupStats) {
 	stats := &promhttputil.DedupStats{}
 
+	// entry heads a chain of the series whose reduced labelsets share a hash.
 	type entry struct {
 		idx     int
 		ordinal int
+		next    *entry
 	}
 
 	total := 0
@@ -90,8 +99,14 @@ func mergeLabelSetsDeterministic(inputs []OrdinalLabelSets, ignore map[model.Lab
 				continue
 			}
 
-			redFP := reducedFingerprintLS(ls, ignore)
-			if existing, ok := reducedFPEntry[redFP]; ok {
+			reduced := reducedLS(ls, ignore)
+			redFP := hash(reduced)
+			head := reducedFPEntry[redFP]
+			existing := head
+			for existing != nil && !reducedLS(result[existing.idx], ignore).Equal(reduced) {
+				existing = existing.next
+			}
+			if existing != nil {
 				if ord < existing.ordinal {
 					stats.Record(ord, existing.ordinal)
 					oldLS := result[existing.idx]
@@ -108,23 +123,23 @@ func mergeLabelSetsDeterministic(inputs []OrdinalLabelSets, ignore map[model.Lab
 			idx := len(result)
 			result = append(result, ls)
 			fullFPIndex[fullFP] = idx
-			reducedFPEntry[redFP] = &entry{idx: idx, ordinal: ord}
+			reducedFPEntry[redFP] = &entry{idx: idx, ordinal: ord, next: head}
 		}
 	}
 
 	return result, stats
 }
 
-// reducedFingerprintLS returns the fingerprint of ls with all keys in ignore
-// removed. It copies the labelset, so callers may reuse ls safely.
-func reducedFingerprintLS(ls model.LabelSet, ignore map[model.LabelName]struct{}) model.Fingerprint {
+// reducedLS returns ls with all keys in ignore removed. It copies the labelset,
+// so callers may reuse ls safely.
+func reducedLS(ls model.LabelSet, ignore map[model.LabelName]struct{}) model.LabelSet {
 	reduced := make(model.LabelSet, len(ls))
 	for k, v := range ls {
 		if _, skip := ignore[k]; !skip {
 			reduced[k] = v
 		}
 	}
-	return reduced.FastFingerprint()
+	return reduced
 }
 
 // AddLabelClient proxies a client and adds the given labels to all results
