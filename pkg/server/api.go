@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -52,7 +53,7 @@ func CreateAndStart(bindAddr string, logFormat string, webReadTimeout time.Durat
 		go func() {
 			logrus.Warnf("--web.config.file %q uses the deprecated flat TLS schema; nest these keys under 'tls_server_config:'. Support for the flat schema will be removed in a future release.", webConfigFile)
 			logrus.Infof("proxeus starting with TLS (legacy web config %s)...", webConfigFile)
-			if err := srv.ServeTLS(ln, "", ""); err != nil && err != http.ErrServerClosed {
+			if err := srv.ServeTLS(ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logrus.Errorf("Error listening: %v", err)
 			}
 		}()
@@ -68,7 +69,7 @@ func CreateAndStart(bindAddr string, logFormat string, webReadTimeout time.Durat
 		} else {
 			logrus.Infof("proxeus starting with web config %s...", webConfigFile)
 		}
-		if err := web.Serve(ln, srv, flags, logger); err != nil && err != http.ErrServerClosed {
+		if err := web.Serve(ln, srv, flags, logger); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logrus.Errorf("Error listening: %v", err)
 		}
 	}()
@@ -130,7 +131,7 @@ func createHandler(accessLogOut io.Writer, router http.Handler, logFormat string
 	} else {
 		switch logFormat {
 		case "json":
-			handler = logging.NewApacheLoggingHandler(router, logging.LogJsonToWriter(accessLogOut))
+			handler = logging.NewApacheLoggingHandler(router, logging.LogJSONToWriter(accessLogOut))
 		default:
 			handler = logging.NewApacheLoggingHandler(router, logging.LogToWriter(accessLogOut))
 		}

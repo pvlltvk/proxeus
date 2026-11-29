@@ -13,13 +13,13 @@ func TestClientMetadataMethods(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/labels":
-			w.Write([]byte(`{"status":"success","data":["__name__","job"]}`))
+			_, _ = w.Write([]byte(`{"status":"success","data":["__name__","job"]}`))
 		case "/api/v1/label/job/values":
-			w.Write([]byte(`{"status":"success","data":["a","b"]}`))
+			_, _ = w.Write([]byte(`{"status":"success","data":["a","b"]}`))
 		case "/api/v1/series":
-			w.Write([]byte(`{"status":"success","data":[{"__name__":"up","job":"a"},{"__name__":"up","job":"b"}]}`))
+			_, _ = w.Write([]byte(`{"status":"success","data":[{"__name__":"up","job":"a"},{"__name__":"up","job":"b"}]}`))
 		case "/api/v1/metadata":
-			w.Write([]byte(`{"status":"success","data":{"up":[{"type":"gauge","help":"h","unit":""}]}}`))
+			_, _ = w.Write([]byte(`{"status":"success","data":{"up":[{"type":"gauge","help":"h","unit":""}]}}`))
 		}
 	}))
 	defer srv.Close()

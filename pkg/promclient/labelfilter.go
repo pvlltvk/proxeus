@@ -324,8 +324,7 @@ type FilterLabelVisitor struct {
 
 // Visit checks if the given node matches the labels in the filter
 func (l *FilterLabelVisitor) Visit(node parser.Node, path []parser.Node) (w parser.Visitor, err error) {
-	switch nodeTyped := node.(type) {
-	case *parser.VectorSelector:
+	if nodeTyped, ok := node.(*parser.VectorSelector); ok {
 		for _, matcher := range nodeTyped.LabelMatchers {
 			if !FilterLabelMatchers(l.labelFilter, matcher) {
 				l.l.Lock()

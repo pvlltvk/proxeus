@@ -36,7 +36,7 @@ type histogramMetadataCache struct {
 // server group's most recent metadata snapshot. Returns false when the
 // cache is disabled, when the first refresh hasn't completed, or when the
 // name simply isn't in the histogram set. Callers should treat false as
-// "not known to be a histogram" (conservative — don't change behaviour).
+// "not known to be a histogram" (conservative — don't change behavior).
 func (c *histogramMetadataCache) Contains(name string) bool {
 	if c == nil {
 		return false

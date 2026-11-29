@@ -243,5 +243,4 @@ func TestLabelFilter(t *testing.T) {
 			})
 		}
 	})
-
 }

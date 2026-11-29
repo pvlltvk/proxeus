@@ -1,6 +1,7 @@
 package promhttputil
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 
@@ -1137,7 +1138,7 @@ func TestMergeValues(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			result, err := MergeValues(test.antiAffinity, false, test.a, test.b, test.preferMax)
-			if err != test.err {
+			if !errors.Is(err, test.err) {
 				t.Fatalf("mismatch err in %s expected=%v actual=%v", test.name, test.err, err)
 			}
 			if !reflect.DeepEqual(result, test.r) {
@@ -1145,7 +1146,6 @@ func TestMergeValues(t *testing.T) {
 			}
 		})
 	}
-
 }
 
 // hist returns a tiny SampleHistogramPair whose Histogram value encodes the

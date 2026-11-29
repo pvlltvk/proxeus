@@ -30,7 +30,7 @@ jobs:
       run: |
         make fmt && git diff --exit-code
         make imports && git diff --exit-code
-        make lint-new
+        make lint
         make test
 
     - name: govulncheck

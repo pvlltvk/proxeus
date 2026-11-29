@@ -80,7 +80,7 @@ func stream(name string, pts ...float64) *model.SampleStream {
 
 // TestMergeSeriesSetsMatchesMergeValues asserts the SeriesSet adapter produces
 // the same merged result as the existing model.Value MergeValues, across the
-// anti-affinity behaviours (overlap, holes, base-by-point-count, preferMax,
+// anti-affinity behaviors (overlap, holes, base-by-point-count, preferMax,
 // disjoint series).
 func TestMergeSeriesSetsMatchesMergeValues(t *testing.T) {
 	cases := []struct {

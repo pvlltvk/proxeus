@@ -85,7 +85,7 @@ func startAPIWithExemplars(t *testing.T) (*teststorage.TestStorage, string, func
 	return stor, addr, stop
 }
 
-func ingestExemplar(t *testing.T, stor *teststorage.TestStorage, lset labels.Labels, value float64, ts int64, exLabels labels.Labels, exValue float64, exTs int64) {
+func ingestExemplar(t *testing.T, stor *teststorage.TestStorage, lset labels.Labels, value float64, ts int64, exLabels labels.Labels, exValue float64, exTS int64) {
 	t.Helper()
 	app := stor.Appender(context.Background())
 	if _, err := app.Append(0, lset, ts, value); err != nil {
@@ -98,7 +98,7 @@ func ingestExemplar(t *testing.T, stor *teststorage.TestStorage, lset labels.Lab
 	// default, so the head appender silently drops exemplars. Append
 	// directly to the side-channel exemplar storage instead — the
 	// ExemplarQueryable returned by teststorage reads from it.
-	if _, err := stor.AppendExemplar(0, lset, exemplar.Exemplar{Labels: exLabels, Value: exValue, Ts: exTs, HasTs: true}); err != nil {
+	if _, err := stor.AppendExemplar(0, lset, exemplar.Exemplar{Labels: exLabels, Value: exValue, Ts: exTS, HasTs: true}); err != nil {
 		t.Fatalf("AppendExemplar: %v", err)
 	}
 }

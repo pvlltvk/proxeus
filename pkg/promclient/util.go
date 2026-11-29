@@ -38,7 +38,6 @@ func (v *MultiVisitor) Visit(node parser.Node, path []parser.Node) (parser.Visit
 	}
 
 	return v, visitorErr
-
 }
 
 // OffsetFinder finds the offset (if any) within the tree
@@ -94,8 +93,7 @@ type OffsetRemover struct {
 
 // Visit runs on each node in the tree
 func (o *OffsetRemover) Visit(node parser.Node, _ []parser.Node) (parser.Visitor, error) {
-	switch n := node.(type) {
-	case *parser.VectorSelector:
+	if n, ok := node.(*parser.VectorSelector); ok {
 		o.Removed[n] = n.OriginalOffset
 		n.OriginalOffset = 0
 	}
@@ -165,8 +163,7 @@ func PreserveLabel(expr parser.Expr, srcLabel string, dstLabel string) (relabelE
 }
 
 func UnwrapExpr(expr parser.Expr) parser.Expr {
-	switch e := expr.(type) {
-	case *parser.StepInvariantExpr:
+	if e, ok := expr.(*parser.StepInvariantExpr); ok {
 		return e.Expr
 	}
 	return expr

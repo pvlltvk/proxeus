@@ -18,7 +18,7 @@ func TestClientQueryRoundTrip(t *testing.T) {
 		gotPath = r.URL.Path
 		gotQuery = r.Form.Get("query")
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[` +
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[` +
 			`{"metric":{"__name__":"up","job":"a"},"value":[100.000,"1"]},` +
 			`{"metric":{"__name__":"up","job":"b"},"value":[100.000,"0"]}` +
 			`]},"warnings":["PromQL warning: heads up"]}`))
@@ -56,7 +56,7 @@ func TestClientSelectBuildsRangeSelector(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		gotQuery = r.Form.Get("query")
-		w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))
 	}))
 	defer srv.Close()
 

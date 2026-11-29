@@ -139,17 +139,17 @@ func TestStepAlignClient_Restamp_Histogram(t *testing.T) {
 		histGridSeries(labels.FromStrings("__name__", "foo"), gridT0*1000, npts, stepMs),
 	}}}
 
-	gotTs, gotSums := dumpHist(client.QueryRange(context.Background(), "foo", offGridRange()))
-	if len(gotTs) != npts {
-		t.Fatalf("expected %d histogram samples, got %d", npts, len(gotTs))
+	gotTS, gotSums := dumpHist(client.QueryRange(context.Background(), "foo", offGridRange()))
+	if len(gotTS) != npts {
+		t.Fatalf("expected %d histogram samples, got %d", npts, len(gotTS))
 	}
-	for i := range gotTs {
+	for i := range gotTS {
 		wantT := (gridT0 + offR + int64(i)*stepSec) * 1000
-		if gotTs[i] != wantT {
-			t.Fatalf("hist sample %d: got t=%d want t=%d", i, gotTs[i], wantT)
+		if gotTS[i] != wantT {
+			t.Fatalf("hist sample %d: got t=%d want t=%d", i, gotTS[i], wantT)
 		}
-		if gotTs[i]%stepMs != offR*1000 {
-			t.Fatalf("hist sample %d off requested phase: t=%d", i, gotTs[i])
+		if gotTS[i]%stepMs != offR*1000 {
+			t.Fatalf("hist sample %d off requested phase: t=%d", i, gotTS[i])
 		}
 		// payload carried through unchanged: Sum is still the pre-shift timestamp.
 		if wantSum := float64(wantT - offR*1000); gotSums[i] != wantSum {
@@ -164,11 +164,11 @@ func TestStepAlignClient_Restamp(t *testing.T) {
 		epochGrid(labels.FromStrings("__name__", "foo")),
 	}}}
 
-	gotTs, _ := dumpFloats(client.QueryRange(context.Background(), "foo", offGridRange()))
-	if len(gotTs) != npts {
-		t.Fatalf("expected %d samples, got %d", npts, len(gotTs))
+	gotTS, _ := dumpFloats(client.QueryRange(context.Background(), "foo", offGridRange()))
+	if len(gotTS) != npts {
+		t.Fatalf("expected %d samples, got %d", npts, len(gotTS))
 	}
-	for i, got := range gotTs {
+	for i, got := range gotTS {
 		want := (gridT0 + offR + int64(i)*stepSec) * 1000
 		if got != want {
 			t.Fatalf("sample %d: got t=%d want t=%d", i, got, want)
@@ -193,8 +193,8 @@ func TestStepAlignClient_NoOp(t *testing.T) {
 			client := &StepAlignClient{API: &stubBackend{series: []storage.Series{
 				epochGrid(labels.FromStrings("__name__", "foo")),
 			}}}
-			gotTs, _ := dumpFloats(client.QueryRange(context.Background(), "foo", tc.r))
-			for i, got := range gotTs {
+			gotTS, _ := dumpFloats(client.QueryRange(context.Background(), "foo", tc.r))
+			for i, got := range gotTS {
 				want := (gridT0 + int64(i)*stepSec) * 1000
 				if got != want {
 					t.Fatalf("sample %d mutated: got t=%d want t=%d", i, got, want)
@@ -293,16 +293,16 @@ func TestStepAlignClient_SameSeriesSkew(t *testing.T) {
 	aligned := &StepAlignClient{API: &stubBackend{series: []storage.Series{epochGrid(labels.FromStrings("__name__", "foo"))}}}
 	native := &stubBackend{series: []storage.Series{reqGrid(labels.FromStrings("__name__", "foo"))}}
 
-	aTs, aVs := dumpFloats(aligned.QueryRange(context.Background(), "foo", offGridRange()))
-	bTs, bVs := dumpFloats(native.QueryRange(context.Background(), "foo", offGridRange()))
+	aTS, aVs := dumpFloats(aligned.QueryRange(context.Background(), "foo", offGridRange()))
+	bTS, bVs := dumpFloats(native.QueryRange(context.Background(), "foo", offGridRange()))
 
-	for i := range aTs {
-		if aTs[i] != bTs[i] {
-			t.Fatalf("timestamps diverge at %d: aligned=%d native=%d", i, aTs[i], bTs[i])
+	for i := range aTS {
+		if aTS[i] != bTS[i] {
+			t.Fatalf("timestamps diverge at %d: aligned=%d native=%d", i, aTS[i], bTS[i])
 		}
 		if skew := bVs[i] - aVs[i]; skew != float64(offR) {
 			t.Errorf("point %d: expected as-of skew of %ds (= r), got %.0f", i, offR, skew)
 		}
-		t.Logf("t=%d aligned=%.0f native=%.0f skew=%.0fs", aTs[i]/1000, aVs[i], bVs[i], bVs[i]-aVs[i])
+		t.Logf("t=%d aligned=%.0f native=%.0f skew=%.0fs", aTS[i]/1000, aVs[i], bVs[i], bVs[i]-aVs[i])
 	}
 }

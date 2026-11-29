@@ -20,7 +20,6 @@ func BenchmarkMatcherToString(b *testing.B) {
 		},
 	}
 	for n := 0; n < b.N; n++ {
-		MatcherToString(matchers)
+		_, _ = MatcherToString(matchers)
 	}
-
 }

@@ -386,7 +386,6 @@ func TestNodeReplacer(t *testing.T) {
 	}
 
 	//func (p *ProxyStorage) NodeReplacer(ctx context.Context, s *parser.EvalStmt, node parser.Node, path []parser.Node) (parser.Node, error) {
-
 }
 
 func newServerGroups(n int) []*servergroup.ServerGroup {
@@ -511,11 +510,11 @@ func TestVectorToStepMatrix(t *testing.T) {
 		if len(stream) != 3 {
 			t.Fatalf("stream %d: expected 3 samples, got %d", i, len(stream))
 		}
-		wantTs := []int64{-59200, 800, 60800}
+		wantTS := []int64{-59200, 800, 60800}
 		wantVal := []float64{1.5, 2.5}[i]
 		for j, sp := range stream {
-			if sp.t != wantTs[j] {
-				t.Errorf("stream %d sample %d: got ts %d, want %d", i, j, sp.t, wantTs[j])
+			if sp.t != wantTS[j] {
+				t.Errorf("stream %d sample %d: got ts %d, want %d", i, j, sp.t, wantTS[j])
 			}
 			if sp.v != wantVal {
 				t.Errorf("stream %d sample %d: got value %v, want %v", i, j, sp.v, wantVal)
