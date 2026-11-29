@@ -93,3 +93,47 @@ func TestServerGroupTargetsMetric(t *testing.T) {
 		})
 	}
 }
+
+func TestSingleBucket(t *testing.T) {
+	target := func(addr string, lbls model.LabelSet) *targetgroup.Group {
+		return &targetgroup.Group{Targets: []model.LabelSet{{model.AddressLabel: model.LabelValue(addr)}}, Labels: lbls}
+	}
+	tests := []struct {
+		name   string
+		groups []*targetgroup.Group
+		want   bool
+	}{
+		{name: "no targets", want: true},
+		{
+			name:   "ha replicas with identical labels",
+			groups: []*targetgroup.Group{target("a:9090", nil), target("b:9090", nil)},
+			want:   true,
+		},
+		{
+			name: "shards with different labels",
+			groups: []*targetgroup.Group{
+				target("a:9090", model.LabelSet{"shard": "a"}),
+				target("b:9090", model.LabelSet{"shard": "b"}),
+			},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sg, err := NewServerGroup()
+			if err != nil {
+				t.Fatalf("NewServerGroup: %v", err)
+			}
+			defer sg.Cancel()
+			sg.Cfg = &Config{Ordinal: 93, Scheme: "http"}
+
+			if err := sg.loadTargetGroupMap(map[string][]*targetgroup.Group{"x": tt.groups}); err != nil {
+				t.Fatalf("loadTargetGroupMap: %v", err)
+			}
+			if got := sg.SingleBucket(); got != tt.want {
+				t.Fatalf("SingleBucket() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
