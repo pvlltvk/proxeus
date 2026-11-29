@@ -66,6 +66,7 @@ func (a *QueryStatsAPI) request(ctx context.Context, op, query string, start, en
 		Start:        start,
 		End:          end,
 		Step:         step,
+		Decision:     querystats.DecisionFromContext(ctx),
 	}
 }
 

@@ -438,8 +438,32 @@ selector as handed to the group (before per-target rewrites such as `inject_matc
 samples and status. The list keeps the first 100 requests; `requestsTruncated` counts the rest, which still count
 towards the group totals. The query page shows the same data under each panel, in Table and Graph view.
 
+The same section explains the plan. `plan` lists the pushdown decisions in the order they were made, each with the
+node `kind` and `query`, `result` (`pushed`, or `fallback` with the `reason` that
+`proxeus_pushdown_nodes_total` counts) and `depth` in the expression; the first 100 are kept and `planTruncated`
+counts the rest. Each request's `decision` is the index of the plan entry that sent it, or `null` for raw fetches
+(`path: raw`) and for pushdowns whose decision wasn't kept. Per group, `dedup` counts the series it won and lost in
+cross-group dedup (`droppedTo` says to which group, by ordinal) and the samples it gap-filled into another group's
+winner; pushed-down aggregation partials are unioned, not deduped, so they don't count. In the UI it is the
+collapsible **Plan** section of the block.
+
 ```sh
-curl -s 'http://localhost:8082/api/v1/query' --data-urlencode 'query=sum(up)' -d stats=true | jq .data.stats.backends
+curl -s 'http://localhost:8082/api/v1/query' --data-urlencode 'query=abs(sum by (job) (up))' -d stats=true \
+  | jq '.data.stats.backends | {plan, decisions: [.requests[].decision], dedup: [.groups[] | {name, dedup}]}'
+```
+
+```json
+{
+  "plan": [
+    {"kind": "call", "query": "abs(sum by (job) (up))", "result": "fallback", "reason": "nested_aggregate", "depth": 0},
+    {"kind": "aggregate", "query": "sum by (job) (up)", "result": "pushed", "reason": "", "depth": 1}
+  ],
+  "decisions": [1, 1],
+  "dedup": [
+    {"name": "thanos", "dedup": {"seriesWon": 0, "seriesDropped": 0, "samplesFilled": 0, "droppedTo": []}},
+    {"name": "victoria", "dedup": {"seriesWon": 0, "seriesDropped": 0, "samplesFilled": 0, "droppedTo": []}}
+  ]
+}
 ```
 
 **Cardinality.** `/proxeus/api/cardinality.json` asks every `server_group` for its `/api/v1/status/tsdb` (the first

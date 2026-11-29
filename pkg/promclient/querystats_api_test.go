@@ -140,7 +140,7 @@ func TestQueryStatsAPI_RecordsExactCounts(t *testing.T) {
 		}
 		got := st.Requests[0]
 		want := querystats.RequestStats{
-			Group: "g1", Op: "query", Path: querystats.PathPushdown, Query: "sum(m)",
+			Group: "g1", Ordinal: 1, Op: "query", Path: querystats.PathPushdown, Query: "sum(m)",
 			Start: 1700000000, End: 1700000000, Series: 3, Samples: 12, Status: querystats.StatusSuccess,
 		}
 		got.Duration = 0
@@ -170,7 +170,7 @@ func TestQueryStatsAPI_RecordsExactCounts(t *testing.T) {
 		}
 		got := st.Requests[0]
 		want := querystats.RequestStats{
-			Group: "g1", Op: "query_range", Path: querystats.PathPushdown, Query: "sum(m)",
+			Group: "g1", Ordinal: 1, Op: "query_range", Path: querystats.PathPushdown, Query: "sum(m)",
 			Start: 1700000000, End: 1700003600, Step: 15, Series: 3, Samples: 12, Status: querystats.StatusSuccess,
 		}
 		got.Duration = 0
@@ -324,7 +324,7 @@ func TestQueryStatsAPI_GetValueRecordsSelector(t *testing.T) {
 	}
 	got := st.Requests[0]
 	want := querystats.RequestStats{
-		Group: "g1", Op: "get_value", Path: querystats.PathRaw, Query: `{__name__="up",job=~"api.*"}`,
+		Group: "g1", Ordinal: 1, Op: "get_value", Path: querystats.PathRaw, Query: `{__name__="up",job=~"api.*"}`,
 		Start: 1700000000, End: 1700000300, Series: 3, Samples: 12, Status: querystats.StatusSuccess,
 	}
 	got.Duration = 0
@@ -345,5 +345,73 @@ func TestQueryStatsAPI_ForwardedMethodsAreNotRecorded(t *testing.T) {
 	st := rec.Stats()
 	if len(st.Requests) != 0 || st.Groups[0].Requests != 0 {
 		t.Fatalf("forwarded call was recorded: %+v", st)
+	}
+}
+
+func TestQueryStatsAPI_RecordsDecisionIndex_WhenContextHasDecision(t *testing.T) {
+	ts := time.Unix(1700000000, 0)
+	a := &QueryStatsAPI{API: &queryStatsInner{mk: func() storage.SeriesSet { return queryStatsSet(nil, nil) }}, Ordinal: 1}
+	ctx, rec := newQueryStatsCtx(querystats.PathPushdown)
+	d := rec.BeginDecision("pushdown", func() string { return "sum(m)" }, 0)
+	d.Finish("pushed", "all groups")
+
+	a.Query(querystats.WithDecision(ctx, d), "sum(m)", ts)
+
+	s := rec.Stats()
+	if len(s.Requests) != 1 {
+		t.Fatalf("got %d requests, want 1", len(s.Requests))
+	}
+	got := s.Requests[0].Decision
+	if got == nil || *got != 0 {
+		t.Errorf("request decision = %v, want 0", got)
+	}
+	if len(s.Plan) != 1 {
+		t.Errorf("got %d plan entries, want 1", len(s.Plan))
+	}
+}
+
+func TestQueryStatsAPI_RendersNullDecision_WhenRawFetchHasNone(t *testing.T) {
+	ts := time.Unix(1700000000, 0)
+	a := &QueryStatsAPI{API: &queryStatsInner{mk: func() storage.SeriesSet { return queryStatsSet(nil, nil) }}, Ordinal: 1}
+	ctx, rec := newQueryStatsCtx(querystats.PathRaw)
+
+	a.GetValue(ctx, ts, ts, nil)
+
+	s := rec.Stats()
+	if len(s.Requests) != 1 {
+		t.Fatalf("got %d requests, want 1", len(s.Requests))
+	}
+	if s.Requests[0].Decision != nil {
+		t.Errorf("request decision = %d, want nil", *s.Requests[0].Decision)
+	}
+	if s.Requests[0].Path != querystats.PathRaw {
+		t.Errorf("path = %q, want raw", s.Requests[0].Path)
+	}
+}
+
+func TestQueryStatsAPI_RendersNullDecision_WhenDecisionCapped(t *testing.T) {
+	ts := time.Unix(1700000000, 0)
+	a := &QueryStatsAPI{API: &queryStatsInner{mk: func() storage.SeriesSet { return queryStatsSet(nil, nil) }}, Ordinal: 1}
+	ctx, rec := newQueryStatsCtx(querystats.PathPushdown)
+	for i := 0; i < querystats.MaxDecisions; i++ {
+		rec.BeginDecision("k", func() string { return "q" }, 0).Finish("r", "w")
+	}
+	capped := rec.BeginDecision("k", func() string { return "late" }, 0)
+	capped.Finish("r", "w")
+
+	a.Query(querystats.WithDecision(ctx, capped), "sum(m)", ts)
+
+	s := rec.Stats()
+	if len(s.Requests) != 1 {
+		t.Fatalf("got %d requests, want 1", len(s.Requests))
+	}
+	if s.Requests[0].Decision != nil {
+		t.Errorf("request decision = %d, want nil", *s.Requests[0].Decision)
+	}
+	if s.Requests[0].Path != querystats.PathPushdown {
+		t.Errorf("path = %q, want pushdown", s.Requests[0].Path)
+	}
+	if s.PlanTruncated != 1 {
+		t.Errorf("PlanTruncated = %d, want 1", s.PlanTruncated)
 	}
 }

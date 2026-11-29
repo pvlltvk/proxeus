@@ -10,6 +10,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/pvlltvk/proxeus/pkg/promhttputil"
+	"github.com/pvlltvk/proxeus/pkg/querystats"
 )
 
 // CrossGroupBackend is one server_group's API client plus the identity
@@ -125,7 +126,7 @@ func NewCrossGroupMultiAPI(backends []CrossGroupBackend, opts CrossGroupOpts) (*
 			return defaultMerge(ctx, sets)
 		}
 		stats := &promhttputil.DedupStats{}
-		merged := dedupSeriesSetsFillGaps(sets, ignoreNames, dedupGapOpts{fillGaps: opts.FillGaps, gap: opts.Gap}, stats)
+		merged := dedupSeriesSetsFillGaps(sets, ignoreNames, dedupGapOpts{fillGaps: opts.FillGaps, gap: opts.Gap, rec: querystats.FromContext(ctx)}, stats)
 		if opts.Collisions != nil {
 			for pair, count := range stats.Pairs {
 				opts.Collisions.WithLabelValues(names[pair[0]], names[pair[1]]).Add(float64(count))

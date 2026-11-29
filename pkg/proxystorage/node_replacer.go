@@ -15,6 +15,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/pvlltvk/proxeus/pkg/promclient"
+	"github.com/pvlltvk/proxeus/pkg/querystats"
 )
 
 // NodeReplacer replaces promql Nodes with more efficient-to-fetch ones. This works by taking lower-layer
@@ -40,16 +41,35 @@ func (p *ProxyStorage) NodeReplacer(ctx context.Context, s *parser.EvalStmt, nod
 	// handed a node we already replaced -- parser.Walk descends into the
 	// replacement, and those visits aren't decisions.
 	if kind := pushdownNodeKind(node); kind != "" {
+		var d *querystats.Decision
+		if rec := querystats.FromContext(ctx); rec != nil {
+			// Format now: pushing removes selector offsets and a pushed
+			// subquery has its Expr replaced, so String() at Finish time would
+			// not be the PromQL the decision was made on.
+			var query string
+			if !rec.PlanFull() {
+				query = node.String()
+			}
+			depth := len(path)
+			if parent := querystats.DecisionFromContext(ctx); parent != nil {
+				depth += parent.Depth() + 1
+			}
+			d = rec.BeginDecision(kind, func() string { return query }, depth)
+			r.ctx = querystats.WithDecision(ctx, d)
+		}
 		defer func() {
 			switch {
 			case retErr != nil || r.revisit:
+				d.Discard()
 			case retNode != nil:
 				pushdownNodes.WithLabelValues(kind, resultPushed, "").Inc()
+				d.Finish(resultPushed, "")
 				if pushed := subqueryInnerPushdownTracker(ctx); pushed != nil {
 					*pushed = true
 				}
 			default:
 				pushdownNodes.WithLabelValues(kind, resultFallback, r.reason).Inc()
+				d.Finish(resultFallback, r.reason)
 			}
 		}()
 	}
@@ -92,10 +112,29 @@ type nodeReplacer struct {
 	revisit bool
 }
 
+// isExpanded reports whether node is a pushed selector, or an aggregate over one.
+func isExpanded(node parser.Node) bool {
+	switch n := node.(type) {
+	case *parser.VectorSelector:
+		return n.UnexpandedSeriesSet != nil
+	case *parser.AggregateExpr:
+		vs, ok := n.Expr.(*parser.VectorSelector)
+		return ok && vs.UnexpandedSeriesSet != nil
+	}
+	return false
+}
+
 // prepare walks the subtree below node and applies the pushdown guards, in
 // order. It returns stop=true when the node must not be replaced, with
 // r.reason set to why; otherwise it fills in the state the switch arms read.
 func (r *nodeReplacer) prepare() (bool, error) {
+	// A node we already replaced: parser.Walk descends into the replacement,
+	// including below a subquery, so this must precede the subquery guard.
+	if isExpanded(r.node) {
+		r.revisit = true
+		return true, nil
+	}
+
 	// If we are a child of a subquery; we just skip replacement (since it already did a nodereplacer for those)
 	for _, n := range r.path {
 		if isSubQuery(n) {
@@ -324,14 +363,6 @@ func (r *nodeReplacer) replaceNode() (parser.Node, error) {
 // Some AggregateExprs can be composed (meaning they are "reentrant". If the aggregation op
 // is reentrant/composable then we'll do so, otherwise we let it fall through to normal query mechanisms
 func (r *nodeReplacer) replaceAggregate(n *parser.AggregateExpr) (parser.Node, error) {
-	// If the vector selector already has the data we can skip
-	if vs, ok := n.Expr.(*parser.VectorSelector); ok {
-		if vs.UnexpandedSeriesSet != nil {
-			r.revisit = true
-			return nil, nil
-		}
-	}
-
 	logrus.Debugf("AggregateExpr %v %s", n, n.Op)
 
 	// Mark the fan-out as an aggregation pushdown: each server_group
@@ -633,12 +664,6 @@ var perSeriesFuncs = map[string]struct{}{
 // If we are simply fetching a Vector then we can fetch the data using the same step that
 // the query came in as (reducing the amount of data we need to fetch)
 func (r *nodeReplacer) replaceVectorSelector(n *parser.VectorSelector) (parser.Node, error) {
-	// If the vector selector already has the data we can skip
-	if n.UnexpandedSeriesSet != nil {
-		r.revisit = true
-		return nil, nil
-	}
-
 	// Check if this VectorSelector is below a MatrixSelector.
 	// If we hit this someone is asking for a matrix directly, if so then we don't
 	// have anyway to ask for less-- since this is exactly what they are asking for

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -371,5 +372,228 @@ func TestQueryStatsEngine_ParallelQueriesDoNotMixStats(t *testing.T) {
 				requireQueryStatsTotals(t, st)
 			}
 		})
+	}
+}
+
+func pushdownNodesTotal(t *testing.T) float64 {
+	t.Helper()
+	var total float64
+	for _, v := range gatherPushdownNodes(t) {
+		total += v
+	}
+	return total
+}
+
+func requireRequestsLinkedTo(t *testing.T, st querystats.Stats, want int) {
+	t.Helper()
+	if len(st.Requests) == 0 {
+		t.Fatal("no requests recorded")
+	}
+	for _, r := range st.Requests {
+		if r.Decision == nil || *r.Decision != want {
+			t.Fatalf("request %+v: decision %v, want %d", r, r.Decision, want)
+		}
+	}
+}
+
+func TestQueryStatsEngine_PlanPushedAggregate(t *testing.T) {
+	s := newQueryStatsSetup(t, queryStatsStubs(2), false, false)
+	rec := newQueryStatsRecorder(2)
+
+	s.run(t, rec, "sum by (job) (rate(x[5m]))")
+
+	st := rec.Stats()
+	if len(st.Plan) != 1 {
+		t.Fatalf("plan: %+v, want exactly one decision", st.Plan)
+	}
+	if p := st.Plan[0]; p.Kind != "aggregate" || p.Result != "pushed" || p.Reason != "" || p.Depth != 0 {
+		t.Fatalf("plan[0] = %+v, want pushed aggregate at depth 0", p)
+	}
+	for _, g := range []string{"a", "b"} {
+		reqs := queryStatsRequestsOf(st, g)
+		if len(reqs) == 0 {
+			t.Fatalf("group %s has no requests", g)
+		}
+		for _, r := range reqs {
+			if r.Decision == nil || *r.Decision != 0 {
+				t.Fatalf("group %s request %+v: decision %v, want 0", g, r, r.Decision)
+			}
+		}
+	}
+}
+
+func TestQueryStatsEngine_PlanNestedAggregateFallsBackOuterPushesInner(t *testing.T) {
+	s := newQueryStatsSetup(t, queryStatsStubs(2), false, false)
+	rec := newQueryStatsRecorder(2)
+
+	s.run(t, rec, "histogram_quantile(0.9, sum by (le) (rate(y_bucket[5m])))")
+
+	st := rec.Stats()
+	if len(st.Plan) < 2 {
+		t.Fatalf("plan: %+v, want at least two decisions", st.Plan)
+	}
+	if p := st.Plan[0]; p.Kind != "call" || p.Result != "fallback" || p.Reason != "nested_aggregate" || p.Depth != 0 {
+		t.Fatalf("plan[0] = %+v, want call fallback nested_aggregate at depth 0", p)
+	}
+	inner := -1
+	for i, p := range st.Plan {
+		if i > 0 && p.Kind == "aggregate" && p.Result == "pushed" && p.Depth == 1 {
+			inner = i
+		}
+	}
+	if inner < 0 {
+		t.Fatalf("plan: %+v, want a pushed aggregate at depth 1", st.Plan)
+	}
+	requireRequestsLinkedTo(t, st, inner)
+}
+
+func TestQueryStatsEngine_PlanExactModeEveryDecisionFallsBack(t *testing.T) {
+	s := newQueryStatsSetup(t, queryStatsStubs(2), true, false)
+	rec := newQueryStatsRecorder(2)
+
+	s.run(t, rec, "sum(x)")
+
+	st := rec.Stats()
+	if len(st.Plan) == 0 {
+		t.Fatal("plan is empty")
+	}
+	for _, p := range st.Plan {
+		if p.Result != "fallback" || p.Reason != "exact" {
+			t.Fatalf("plan entry %+v, want fallback exact", p)
+		}
+	}
+	if len(st.Requests) == 0 {
+		t.Fatal("no requests recorded")
+	}
+	for _, r := range st.Requests {
+		if r.Path != querystats.PathRaw || r.Decision != nil {
+			t.Fatalf("request %+v, want path raw and nil decision", r)
+		}
+	}
+}
+
+func TestQueryStatsEngine_PlanSubqueryInnerDecisionIsDeeper(t *testing.T) {
+	s := newQueryStatsSetup(t, queryStatsStubs(2), false, false)
+	rec := newQueryStatsRecorder(2)
+
+	s.run(t, rec, "max_over_time(sum(x)[10m:1m])")
+
+	st := rec.Stats()
+	sub, inner := -1, -1
+	for i, p := range st.Plan {
+		switch {
+		case p.Kind == "subquery" && sub < 0:
+			sub = i
+		case p.Kind == "aggregate" && inner < 0:
+			inner = i
+		}
+	}
+	if sub < 0 || inner < 0 {
+		t.Fatalf("plan: %+v, want a subquery and an aggregate decision", st.Plan)
+	}
+	if sub >= inner {
+		t.Fatalf("subquery at %d, inner aggregate at %d: want subquery first (plan %+v)", sub, inner, st.Plan)
+	}
+	if st.Plan[inner].Depth <= st.Plan[sub].Depth {
+		t.Fatalf("inner depth %d, subquery depth %d: want inner deeper", st.Plan[inner].Depth, st.Plan[sub].Depth)
+	}
+}
+
+func TestQueryStatsEngine_PlanSubqueryExpandedChildrenAreNotDecisions(t *testing.T) {
+	s := newQueryStatsSetup(t, queryStatsStubs(2), false, false)
+	rec := newQueryStatsRecorder(2)
+
+	before := pushdownNodesTotal(t)
+	s.run(t, rec, "max_over_time(sum(x)[10m:1m])")
+	delta := int(pushdownNodesTotal(t) - before)
+
+	type entry struct {
+		Kind, Query, Result, Reason string
+		Depth                       int
+	}
+	var got []entry
+	for _, p := range rec.Stats().Plan {
+		got = append(got, entry{p.Kind, p.Query, p.Result, p.Reason, p.Depth})
+	}
+	want := []entry{
+		{"call", "max_over_time(sum(x)[10m:1m])", "fallback", "nested_aggregate", 0},
+		{"subquery", "sum(x)[10m:1m]", "pushed", "", 1},
+		{"aggregate", "sum(x)", "pushed", "", 2},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("plan:\n got %+v\nwant %+v", got, want)
+	}
+	if delta != len(want) {
+		t.Fatalf("pushdownNodes moved by %d, want %d", delta, len(want))
+	}
+}
+
+func TestQueryStatsEngine_PlanLengthEqualsPushdownNodesIncrements(t *testing.T) {
+	for _, expr := range []string{
+		"sum(x)",
+		"sum by (job) (rate(x[5m]))",
+		"histogram_quantile(0.9, sum by (le) (rate(y_bucket[5m])))",
+		"max_over_time(sum(x)[10m:1m])",
+	} {
+		t.Run(expr, func(t *testing.T) {
+			s := newQueryStatsSetup(t, queryStatsStubs(2), false, false)
+			rec := newQueryStatsRecorder(2)
+
+			before := pushdownNodesTotal(t)
+			s.run(t, rec, expr)
+			delta := int(pushdownNodesTotal(t) - before)
+
+			plan := rec.Stats().Plan
+			if delta == 0 {
+				t.Fatal("query made no counted decisions")
+			}
+			if len(plan) != delta {
+				t.Fatalf("plan has %d entries, pushdownNodes moved by %d: %+v", len(plan), delta, plan)
+			}
+			seen := map[string]bool{}
+			for _, p := range plan {
+				key := fmt.Sprintf("%s|%s|%d|%s", p.Kind, p.Query, p.Depth, p.Result)
+				if seen[key] {
+					t.Fatalf("duplicate plan entry %+v in %+v", p, plan)
+				}
+				seen[key] = true
+			}
+		})
+	}
+}
+
+func TestQueryStatsEngine_PlanFailingGroupLinksToSameDecision(t *testing.T) {
+	apis := queryStatsStubs(2)
+	apis[1].(*queryStatsStub).err = errors.New("backend b exploded")
+	s := newQueryStatsSetup(t, apis, false, true)
+	rec := newQueryStatsRecorder(2)
+
+	s.run(t, rec, "sum(x)")
+
+	st := rec.Stats()
+	if len(st.Plan) == 0 {
+		t.Fatal("plan is empty")
+	}
+	failed, ok := queryStatsRequestsOf(st, "b"), queryStatsRequestsOf(st, "a")
+	if len(failed) != 1 || failed[0].Status != querystats.StatusError || len(ok) == 0 {
+		t.Fatalf("failed=%+v ok=%+v", failed, ok)
+	}
+	if failed[0].Decision == nil || ok[0].Decision == nil || *failed[0].Decision != *ok[0].Decision {
+		t.Fatalf("failed decision %v, successful decision %v, want the same non-nil index", failed[0].Decision, ok[0].Decision)
+	}
+}
+
+func TestQueryStatsEngine_NoRecorderQueryStillWorks(t *testing.T) {
+	s := newQueryStatsSetup(t, queryStatsStubs(2), false, false)
+
+	for _, expr := range []string{"sum(x)", "histogram_quantile(0.9, sum by (le) (rate(y_bucket[5m])))", "max_over_time(sum(x)[10m:1m])"} {
+		q, err := s.eng.NewInstantQuery(context.Background(), s.ps, nil, expr, queryStatsNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res := q.Exec(context.Background()); res.Err != nil {
+			t.Fatalf("%s: %v", expr, res.Err)
+		}
+		q.Close()
 	}
 }
