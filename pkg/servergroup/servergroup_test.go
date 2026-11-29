@@ -1,7 +1,10 @@
 package servergroup
 
 import (
+	"bytes"
+	"context"
 	"crypto/tls"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +23,7 @@ import (
 	"gopkg.in/yaml.v2"
 
 	"github.com/pvlltvk/proxeus/pkg/promclient"
+	"github.com/pvlltvk/proxeus/pkg/querybudget"
 )
 
 func TestHTTPClientIntegration(t *testing.T) {
@@ -1005,5 +1009,43 @@ func TestFollowRedirectsDisabledReturnsRedirectUnchanged(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusTemporaryRedirect || resp.Header.Get("Location") != "http://elsewhere.invalid/x" {
 		t.Errorf("got %d Location=%q, want the 307 unchanged", resp.StatusCode, resp.Header.Get("Location"))
+	}
+}
+
+func TestHTTPClientBoundsBodyByQueryBudget(t *testing.T) {
+	const bodySize = 1 << 20
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("x"), bodySize))
+	}))
+	defer server.Close()
+
+	sg, err := NewServerGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sg.Cancel()
+	if err := sg.ApplyConfig(&Config{}); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(ctx context.Context) ([]byte, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := sg.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return io.ReadAll(resp.Body)
+	}
+
+	ctx := querybudget.NewContext(context.Background(), querybudget.New(100))
+	if _, err := get(ctx); !querybudget.Exceeded(err) {
+		t.Fatalf("err = %v, want a budget error", err)
+	}
+	if body, err := get(context.Background()); err != nil || len(body) != bodySize {
+		t.Fatalf("without a budget: read %d bytes, err %v", len(body), err)
 	}
 }

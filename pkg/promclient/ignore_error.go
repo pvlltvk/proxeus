@@ -8,9 +8,18 @@ import (
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
+
+	"github.com/pvlltvk/proxeus/pkg/querybudget"
 )
 
-func clearErr(error) error { return nil }
+// clearErr drops err, except a query budget breach: that is the query's
+// failure, not the ignored backend's.
+func clearErr(err error) error {
+	if querybudget.Exceeded(err) {
+		return err
+	}
+	return nil
+}
 
 // IgnoreErrorAPI simply swallows all errors from the given API. This allows the API to
 // be used with all the regular error merging logic and effectively have its errors
