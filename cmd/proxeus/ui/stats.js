@@ -5,7 +5,9 @@
   var PREFIX = (window.__PROXEUS_ROUTE_PREFIX__ || '');
   var API_PREFIX = PREFIX + '/api/v1/';
   var OPEN_KEY = 'proxeus.backendStats.open';
+  var PLAN_OPEN_KEY = 'proxeus.backendStats.planOpen';
   var BLOCK_ATTR = 'data-proxeus-backend-stats';
+  var PLAN_ATTR = 'data-proxeus-plan';
 
   function isRangeQuery(u) {
     return u.origin === window.location.origin && u.pathname === API_PREFIX + 'query_range';
@@ -95,6 +97,14 @@
     try { window.localStorage.setItem(OPEN_KEY, open ? '1' : '0'); } catch (e) { /* not persisted */ }
   }
 
+  function isPlanOpen() {
+    try { return window.localStorage.getItem(PLAN_OPEN_KEY) === '1'; } catch (e) { return false; }
+  }
+
+  function setPlanOpen(open) {
+    try { window.localStorage.setItem(PLAN_OPEN_KEY, open ? '1' : '0'); } catch (e) { /* not persisted */ }
+  }
+
   function el(tag, style, text) {
     var e = document.createElement(tag);
     if (style) e.style.cssText = style;
@@ -134,10 +144,94 @@
   var CELL = 'padding:3px 10px 3px 0;border-bottom:1px solid var(--mantine-color-default-border);vertical-align:top;white-space:nowrap;';
   var NUM = CELL + 'text-align:right;font-variant-numeric:tabular-nums;';
 
+  var PLAN_QUERY_MAX = 80;
+
+  function truncate(text, max) {
+    text = String(text || '');
+    return text.length > max ? text.slice(0, max - 1) + '…' : text;
+  }
+
+  function dedupText(g, labelByName) {
+    var d = g.dedup;
+    if (!d) return '';
+    var parts = [];
+    if (d.seriesWon) parts.push('won ' + fmtNum(d.seriesWon));
+    if (d.seriesDropped) {
+      var to = (d.droppedTo || []).map(function(t) { return labelByName[t.name] || t.name; });
+      var shown = to.slice(0, 2).join(', ') + (to.length > 2 ? '…' : '');
+      parts.push('dropped ' + fmtNum(d.seriesDropped) + (shown ? ' (to ' + shown + ')' : ''));
+    }
+    if (d.samplesFilled) parts.push('filled ' + fmtNum(d.samplesFilled) + ' samples');
+    return parts.join(' · ');
+  }
+
+  function buildPlan(plan, truncated, requests, labelByName) {
+    var open = isPlanOpen();
+    var section = el('div', 'margin-top:4px;');
+    section.setAttribute(PLAN_ATTR, open ? 'open' : 'closed');
+
+    var head = el('div', 'cursor:pointer;user-select:none;font-weight:600;' + MUTED, (open ? '▾ ' : '▸ ') + 'Plan (' + fmtNum(plan.length + truncated) + ')');
+    head.setAttribute('role', 'button');
+    head.setAttribute('aria-expanded', open ? 'true' : 'false');
+    head.addEventListener('click', function(ev) {
+      ev.stopPropagation();
+      setPlanOpen(!isPlanOpen());
+      rerenderAll();
+    });
+    section.appendChild(head);
+    if (!open) return section;
+
+    var groupsBy = plan.map(function() { return {}; });
+    var counts = plan.map(function() { return 0; });
+    requests.forEach(function(r) {
+      if (typeof r.decision === 'number' && r.decision >= 0 && r.decision < plan.length) {
+        counts[r.decision]++;
+        groupsBy[r.decision][labelByName[r.group] || r.group] = true;
+      }
+    });
+
+    var list = el('div', 'margin-top:2px;');
+    plan.forEach(function(d, i) {
+      var row = el('div', 'display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline;padding:2px 0;border-bottom:1px solid var(--mantine-color-default-border);padding-left:' + (Number(d.depth || 0) * 16) + 'px;');
+      row.setAttribute('data-plan-row', String(i));
+      row.setAttribute('data-depth', String(d.depth || 0));
+      row.appendChild(el('span', MUTED, '#' + (i + 1) + ' ' + d.kind));
+      var q = el('span', 'font-family:var(--mantine-font-family-monospace);word-break:break-all;', truncate(d.query, PLAN_QUERY_MAX));
+      q.title = String(d.query || '');
+      row.appendChild(q);
+      if (d.result === 'pushed') {
+        row.appendChild(el('span', '', 'pushed'));
+      } else {
+        row.appendChild(el('span', MUTED, 'local' + (d.reason ? ': ' + d.reason : '')));
+      }
+      var names = Object.keys(groupsBy[i]);
+      row.appendChild(el('span', MUTED, '→ ' + fmtNum(counts[i]) + (counts[i] === 1 ? ' request' : ' requests') + (names.length ? ' (' + names.join(', ') + ')' : '')));
+      list.appendChild(row);
+    });
+    section.appendChild(list);
+    if (truncated > 0) {
+      section.appendChild(el('div', MUTED + 'margin-top:2px;', '+' + fmtNum(truncated) + ' more decisions not shown'));
+    }
+    return section;
+  }
+
+  function requestOrigin(r) {
+    if (r.path === 'raw') return 'raw fetch';
+    if (typeof r.decision === 'number') return 'plan #' + (r.decision + 1);
+    if (r.decision === null && r.path === 'pushdown') return 'pushdown, decision not kept';
+    return '';
+  }
+
   function buildBlock(b) {
     var groups = b.groups || [];
     var requests = b.requests || [];
     var open = isOpen();
+    var plan = Array.isArray(b.plan) ? b.plan : [];
+    var planTruncated = Number(b.planTruncated || 0);
+    var trace = Array.isArray(b.plan) || requests.some(function(r) { return 'decision' in r; });
+
+    var labelByName = {};
+    groups.forEach(function(g) { labelByName[g.name] = groupLabel(g); });
 
     var block = el('div', 'font-size:var(--mantine-font-size-xs);margin:2px 0 6px;align-self:stretch;width:100%;');
     block.setAttribute(BLOCK_ATTR, String(idOf(b)));
@@ -151,6 +245,12 @@
         ' series · ' + fmtNum(g.samples) + ' samples · ' + fmtDur(g.duration));
       s.setAttribute('data-proxeus-group', g.name);
       if (g.errors) s.appendChild(el('span', ERR, ' · ' + fmtNum(g.errors) + ' failed'));
+      var dd = dedupText(g, labelByName);
+      if (dd) {
+        var ds = el('span', '', ' · ' + dd);
+        ds.setAttribute('data-dedup', g.name);
+        s.appendChild(ds);
+      }
       summary.appendChild(s);
     });
     summary.addEventListener('click', function() {
@@ -160,18 +260,23 @@
     block.appendChild(summary);
 
     if (open) {
+      if (plan.length || planTruncated > 0) {
+        block.appendChild(buildPlan(plan, planTruncated, requests, labelByName));
+        var unioned = groups.length > 1 && plan.some(function(d) { return d.kind === 'aggregate' && d.result === 'pushed'; });
+        if (unioned) block.appendChild(el('div', MUTED + 'margin-top:2px;', 'aggregation partials unioned, not deduped'));
+      }
       var wrap = el('div', 'overflow-x:auto;margin-top:4px;');
       var table = el('table', 'border-collapse:collapse;width:100%;');
       var head = el('tr');
-      ['Group', 'Path', 'Query', 'Range', 'Time', 'Series', 'Samples', 'Status'].forEach(function(h, i) {
+      var headers = ['Group', 'Path', 'Query', 'Range', 'Time', 'Series', 'Samples', 'Status'];
+      if (trace) headers.push('Origin');
+      headers.forEach(function(h, i) {
         head.appendChild(el('th', (i >= 4 && i <= 6 ? NUM : CELL) + 'font-weight:600;text-align:' + (i >= 4 && i <= 6 ? 'right' : 'left') + ';', h));
       });
       var thead = el('thead');
       thead.appendChild(head);
       table.appendChild(thead);
       var tbody = el('tbody');
-      var labelByName = {};
-      groups.forEach(function(g) { labelByName[g.name] = groupLabel(g); });
       requests.forEach(function(r) {
         var tr = el('tr');
         tr.appendChild(el('td', CELL, labelByName[r.group] || r.group));
@@ -184,6 +289,11 @@
         tr.appendChild(el('td', NUM, fmtNum(r.series)));
         tr.appendChild(el('td', NUM, fmtNum(r.samples)));
         tr.appendChild(el('td', CELL + (r.status === 'error' ? ERR + 'white-space:normal;' : ''), r.status === 'error' ? 'error: ' + (r.error || '') : 'ok'));
+        if (trace) {
+          var origin = el('td', CELL + MUTED, requestOrigin(r));
+          origin.setAttribute('data-request-decision', typeof r.decision === 'number' ? String(r.decision) : (r.path === 'raw' ? 'raw' : 'none'));
+          tr.appendChild(origin);
+        }
         tbody.appendChild(tr);
       });
       table.appendChild(tbody);
