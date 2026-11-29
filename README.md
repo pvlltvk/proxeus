@@ -436,7 +436,10 @@ head` with its time range), VictoriaMetrics one day's index (`day`, today in UTC
 never summed, since series kept by more than one group would count twice. `topN` (default 10, at most 1000) applies
 everywhere; `match[]`, `focusLabel` and `date` are sent to `backend_type: victoriametrics` groups only (Thanos answers
 all zeros to any `match[]`) and listed under `notApplied` for the others. A group that fails carries an `error`; the
-rest still answer. The UI shows the same data on the Cardinality page (Status menu). `/api/v1/status/tsdb` itself
+rest still answer. Each request carries the group's `query_params`, dialect params and path prefix, as queries do. A
+`victoriametrics` group's `inject_matchers` and `extra_filters` are folded into `match[]` (ANDed with any `match[]` you
+send), so its numbers cover the group's share; Thanos can't be scoped this way, so a group with `inject_matchers` that
+isn't `victoriametrics` lists them under `unscoped` and counts the whole backend. The UI shows the same data on the Cardinality page (Status menu). `/api/v1/status/tsdb` itself
 answers 501: proxeus has no TSDB of its own.
 
 ```sh
