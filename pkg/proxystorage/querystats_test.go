@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -495,6 +496,35 @@ func TestQueryStatsEngine_PlanSubqueryInnerDecisionIsDeeper(t *testing.T) {
 	}
 	if st.Plan[inner].Depth <= st.Plan[sub].Depth {
 		t.Fatalf("inner depth %d, subquery depth %d: want inner deeper", st.Plan[inner].Depth, st.Plan[sub].Depth)
+	}
+}
+
+func TestQueryStatsEngine_PlanSubqueryExpandedChildrenAreNotDecisions(t *testing.T) {
+	s := newQueryStatsSetup(t, queryStatsStubs(2), false, false)
+	rec := newQueryStatsRecorder(2)
+
+	before := pushdownNodesTotal(t)
+	s.run(t, rec, "max_over_time(sum(x)[10m:1m])")
+	delta := int(pushdownNodesTotal(t) - before)
+
+	type entry struct {
+		Kind, Query, Result, Reason string
+		Depth                       int
+	}
+	var got []entry
+	for _, p := range rec.Stats().Plan {
+		got = append(got, entry{p.Kind, p.Query, p.Result, p.Reason, p.Depth})
+	}
+	want := []entry{
+		{"call", "max_over_time(sum(x)[10m:1m])", "fallback", "nested_aggregate", 0},
+		{"subquery", "sum(x)[10m:1m]", "pushed", "", 1},
+		{"aggregate", "sum(x)", "pushed", "", 2},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("plan:\n got %+v\nwant %+v", got, want)
+	}
+	if delta != len(want) {
+		t.Fatalf("pushdownNodes moved by %d, want %d", delta, len(want))
 	}
 }
 
