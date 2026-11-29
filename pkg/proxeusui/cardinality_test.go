@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/prometheus/promql/parser"
+
 	"github.com/pvlltvk/proxeus/pkg/servergroup"
 )
 
@@ -262,5 +264,83 @@ func TestCardinality_ErrorStatusInBody(t *testing.T) {
 	}, cardinalityQuery{TopN: 10})
 	if groups[0].Error == "" {
 		t.Errorf("group = %+v, want an error", groups[0])
+	}
+}
+
+func TestCardinality_VictoriaMetricsScoped(t *testing.T) {
+	inject, err := parser.ParseMetricSelector(`{cluster="a",region=~"us-.*"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name         string
+		match        []string
+		extraFilters []string
+		want         []string
+	}{
+		{"inject only", nil, nil, []string{`{cluster="a",region=~"us-.*"}`}},
+		{"inject with user match", []string{`up`, `{job="x"}`}, nil, []string{
+			`{__name__="up",cluster="a",region=~"us-.*"}`, `{job="x",cluster="a",region=~"us-.*"}`}},
+		{"extra filters cross user match", []string{`up`}, []string{`{env="prod"}`, `{env="dev"}`}, []string{
+			`{__name__="up",env="prod",cluster="a",region=~"us-.*"}`, `{__name__="up",env="dev",cluster="a",region=~"us-.*"}`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			vm := newTSDBBackend(t, http.StatusOK, "tsdb_victoriametrics.json")
+			collectCardinality(context.Background(), []cardinalityBackend{{
+				Name: "victoria", BackendType: servergroup.BackendVictoriaMetrics, Client: cardinalityClient(), BaseURLs: []string{vm.base()},
+				Params:         url.Values{"extra_filters": tt.extraFilters, "nocache": {"1"}, "tenant": {"7"}},
+				ExtraFilters:   tt.extraFilters,
+				InjectMatchers: inject,
+			}}, cardinalityQuery{TopN: 3, Match: tt.match})
+
+			got := vm.requests()
+			if len(got) != 1 {
+				t.Fatalf("got %d requests, want 1", len(got))
+			}
+			if !reflect.DeepEqual(got[0]["match[]"], tt.want) {
+				t.Errorf("match[] = %v, want %v", got[0]["match[]"], tt.want)
+			}
+			if got[0].Get("nocache") != "1" || got[0].Get("tenant") != "7" || got[0].Get("topN") != "3" {
+				t.Errorf("query = %v, want group params and topN", got[0])
+			}
+			if !reflect.DeepEqual(got[0]["extra_filters"], tt.extraFilters) {
+				t.Errorf("extra_filters = %v, want %v", got[0]["extra_filters"], tt.extraFilters)
+			}
+		})
+	}
+}
+
+func TestCardinality_BadUserMatchOnScopedGroup(t *testing.T) {
+	inject, _ := parser.ParseMetricSelector(`{cluster="a"}`)
+	vm := newTSDBBackend(t, http.StatusOK, "tsdb_victoriametrics.json")
+	groups := collectCardinality(context.Background(), []cardinalityBackend{{
+		Name: "victoria", BackendType: servergroup.BackendVictoriaMetrics, Client: cardinalityClient(), BaseURLs: []string{vm.base()},
+		InjectMatchers: inject,
+	}}, cardinalityQuery{TopN: 3, Match: []string{`up{`}})
+	if groups[0].Error == "" || len(vm.requests()) != 0 {
+		t.Errorf("error = %q, requests = %v; want an error and no request", groups[0].Error, vm.requests())
+	}
+}
+
+func TestCardinality_ThanosInjectMatchersUnscoped(t *testing.T) {
+	inject, _ := parser.ParseMetricSelector(`{cluster="a"}`)
+	thanos := newTSDBBackend(t, http.StatusOK, "tsdb_thanos.json")
+	plain := newTSDBBackend(t, http.StatusOK, "tsdb_thanos.json")
+	groups := collectCardinality(context.Background(), []cardinalityBackend{
+		{Name: "thanos", BackendType: servergroup.BackendThanos, Client: cardinalityClient(), BaseURLs: []string{thanos.base()},
+			Params: url.Values{"dedup": {"true"}}, InjectMatchers: inject},
+		{Name: "plain", BackendType: servergroup.BackendThanos, Client: cardinalityClient(), BaseURLs: []string{plain.base()}},
+	}, cardinalityQuery{TopN: 3})
+
+	if want := []string{"inject_matchers"}; !reflect.DeepEqual(groups[0].Unscoped, want) {
+		t.Errorf("unscoped = %v, want %v", groups[0].Unscoped, want)
+	}
+	if groups[1].Unscoped != nil {
+		t.Errorf("plain unscoped = %v, want none", groups[1].Unscoped)
+	}
+	want := url.Values{"limit": {"3"}, "dedup": {"true"}}
+	if got := thanos.requests(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Errorf("thanos query = %v, want %v", got, want)
 	}
 }
