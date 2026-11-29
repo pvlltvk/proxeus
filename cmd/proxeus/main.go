@@ -96,11 +96,12 @@ type cliOpts struct {
 
 	MaxNotificationsSubscribers int `long:"web.max-notifications-subscribers" description:"Limits the maximum number of subscribers that can concurrently receive live notifications via the web UI." default:"16"`
 
-	QueryTimeout        time.Duration `long:"query.timeout" description:"Maximum time a query may take before being aborted." default:"2m"`
-	QueryMaxSamples     int           `long:"query.max-samples" description:"Maximum number of samples a single query can load into memory. Note that queries will fail if they would load more samples than this into memory, so this also limits the number of samples a query can return." default:"50000000"`
-	QueryLookbackDelta  time.Duration `long:"query.lookback-delta" description:"The maximum lookback duration for retrieving metrics during expression evaluations." default:"5m"`
-	QueryMaxConcurrency int           `long:"query.max-concurrency" default:"-1" description:"Maximum number of queries executed concurrently."`
-	StoragePath         string        `long:"storage.path" description:"Base directory for proxeus's local working state (active query tracker file)."`
+	QueryTimeout           time.Duration `long:"query.timeout" description:"Maximum time a query may take before being aborted." default:"2m"`
+	QueryMaxSamples        int           `long:"query.max-samples" description:"Maximum number of samples a single query can load into memory. Note that queries will fail if they would load more samples than this into memory, so this also limits the number of samples a query can return." default:"50000000"`
+	QueryMaxBackendSamples int           `long:"query.max-backend-samples" description:"Maximum number of samples a single query may decode from backend responses, summed over all server groups and targets. Unlike --query.max-samples, it is enforced while the responses are decoded. 0 uses the value of --query.max-samples, a negative value disables the limit. Memory is bounded by this value times --query.max-concurrency." default:"0"`
+	QueryLookbackDelta     time.Duration `long:"query.lookback-delta" description:"The maximum lookback duration for retrieving metrics during expression evaluations." default:"5m"`
+	QueryMaxConcurrency    int           `long:"query.max-concurrency" default:"-1" description:"Maximum number of queries executed concurrently."`
+	StoragePath            string        `long:"storage.path" description:"Base directory for proxeus's local working state (active query tracker file)."`
 
 	RemoteReadMaxConcurrency int `long:"remote-read.max-concurrency" description:"Maximum number of concurrent remote read calls." default:"10"`
 
@@ -602,7 +603,11 @@ func main() {
 	// proxeus mounts it in-process and hands it every request its own router
 	// does not answer itself. It must not also be Run(), which would register
 	// the API routes a second time.
-	promHandler := withQueryStats(webHandler.HTTPHandler(), webOptions.RoutePrefix, queryStatsGroups(ps))
+	backendLimit := backendSampleLimit(opts.QueryMaxBackendSamples, opts.QueryMaxSamples)
+	promHandler := withQueryBudget(
+		withQueryStats(webHandler.HTTPHandler(), webOptions.RoutePrefix, queryStatsGroups(ps)),
+		backendLimit,
+	)
 
 	// Create the proxeus inventory UI handler.
 	proxeusUIHandler, err := proxeusui.NewHandler(ps, webOptions.RoutePrefix)
@@ -656,7 +661,7 @@ func main() {
 	r := httprouter.New()
 
 	r.HandlerFunc("GET", opts.MetricsPath, promhttp.Handler().ServeHTTP)
-	r.HandlerFunc("GET", path.Join(webOptions.RoutePrefix, "/federate"), federateHandler.ServeHTTP)
+	r.Handler("GET", path.Join(webOptions.RoutePrefix, "/federate"), withQueryBudget(federateHandler, backendLimit))
 
 	if opts.MCPEnable {
 		// The MCP tools query proxeus through its own /api/v1 handler, so they
@@ -684,7 +689,7 @@ func main() {
 
 	registerOverrides(r, promHandler, map[string]http.HandlerFunc{
 		configPath:     ps.ConfigHandler,
-		metadataPath:   ps.MetadataHandler,
+		metadataPath:   withQueryBudget(http.HandlerFunc(ps.MetadataHandler), backendLimit).ServeHTTP,
 		walReplayPath:  ps.WalReplayHandler,
 		flagsPath:      ps.FlagsHandler,
 		tsdbStatusPath: tsdbStatusNotServed(path.Join(webOptions.RoutePrefix, "/proxeus/api/cardinality.json")),

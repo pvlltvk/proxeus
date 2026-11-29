@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/prometheus/storage/remote"
 
 	"github.com/pvlltvk/proxeus/pkg/promhttputil"
+	"github.com/pvlltvk/proxeus/pkg/querybudget"
 )
 
 // Copied from prometheus' API (these should just be exported...)
@@ -159,9 +160,14 @@ func (p *PromAPIRemoteRead) GetValue(ctx context.Context, start, end time.Time, 
 	// otherwise iteration downstream races the context cancel and fails with
 	// "context canceled". materializeSeriesSet copies every sample so the result
 	// is safe to consume after this returns.
+	//
+	// A budget breach abandons the stream part-way; canceling ctx on the way
+	// out is what closes the response body then.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	ss, err := p.ReadClient.Read(ctx, query, false)
 	if err != nil {
 		return storage.ErrSeriesSet(err)
 	}
-	return materializeSeriesSet(ss)
+	return materializeSeriesSet(ss, querybudget.FromContext(ctx))
 }
