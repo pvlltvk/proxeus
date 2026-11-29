@@ -25,8 +25,9 @@ type ProxyQuerier struct {
 }
 
 // Select returns a set of series that matches the given label matchers.
-// TODO: switch based on sortSeries bool(first arg)
-func (h *ProxyQuerier) Select(ctx context.Context, _ bool, hints *storage.SelectHints, matchers ...*labels.Matcher) storage.SeriesSet {
+// With sortSeries the result is sorted by labels, as storage.NewMergeSeriesSet
+// requires; otherwise series come back in arrival order.
+func (h *ProxyQuerier) Select(ctx context.Context, sortSeries bool, hints *storage.SelectHints, matchers ...*labels.Matcher) storage.SeriesSet {
 	start := time.Now()
 	defer func() {
 		logrus.WithFields(logrus.Fields{
@@ -61,12 +62,20 @@ func (h *ProxyQuerier) Select(ctx context.Context, _ bool, hints *storage.Select
 			lb.Sort()
 			series[j] = storage.NewListSeries(lb.Labels(), nil)
 		}
-		return NewSeriesSet(series, warnings, nil)
+		set := storage.SeriesSet(NewSeriesSet(series, warnings, nil))
+		if sortSeries {
+			set = promclient.SortedSeriesSet(set)
+		}
+		return set
 	}
 
 	// Data path: the client already returns a storage.SeriesSet, decoded
 	// straight from the downstream response (no model.Value round-trip).
-	return h.Client.GetValue(ctx, timestamp.Time(hints.Start), timestamp.Time(hints.End), matchers)
+	set := h.Client.GetValue(ctx, timestamp.Time(hints.Start), timestamp.Time(hints.End), matchers)
+	if sortSeries {
+		set = promclient.SortedSeriesSet(set)
+	}
+	return set
 }
 
 // LabelValues returns all potential values for a label name.

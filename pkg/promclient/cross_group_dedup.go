@@ -120,8 +120,8 @@ func dedupSeriesSetsFillGaps(sets []ordinalSeriesSet, ignore []string, opts dedu
 	}
 
 	// Series are emitted in order of first appearance (lowest ordinal first),
-	// not sorted by labels: same as the model.Matrix merge this replaces, and
-	// ProxyQuerier.Select — the only consumer — ignores sortSeries anyway.
+	// not sorted by labels: same as the model.Matrix merge this replaces.
+	// ProxyQuerier.Select — the only consumer — sorts when asked to.
 	// Warnings are attached by the caller (scatterMerge), which sees every
 	// backend's set, including the ones that failed.
 	return promapi.NewSeriesSet(result, nil, nil)
