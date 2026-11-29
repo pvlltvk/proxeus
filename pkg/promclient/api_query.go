@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/prometheus/storage"
 
 	"github.com/pvlltvk/proxeus/pkg/promapi"
+	"github.com/pvlltvk/proxeus/pkg/querybudget"
 )
 
 const (
@@ -61,5 +62,5 @@ func queryWithInfos(ctx context.Context, c api.Client, u *url.URL, args url.Valu
 	if resp.StatusCode == http.StatusNoContent {
 		return promapi.NewSeriesSet(nil, nil, nil)
 	}
-	return promapi.DecodeSeriesSet(body)
+	return promapi.DecodeSeriesSet(body, querybudget.FromContext(ctx))
 }

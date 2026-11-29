@@ -205,8 +205,11 @@ func (h *ApacheLoggingHandler) runHandler(rw http.ResponseWriter, r *http.Reques
 	return
 }
 
-// maxFormBody is the limit net/http itself puts on a form-urlencoded body.
-const maxFormBody = 10 << 20
+// maxFormBody is how much of a form-urlencoded body is read to log its
+// params. The access log wraps the whole router, so this runs before
+// authentication: anyone can make us hold this much per connection, and
+// ParseForm copies it. Larger bodies are passed on unread and not logged.
+const maxFormBody = 64 << 10
 
 // parseForm is r.ParseForm with the body left readable for the handler
 // downstream. ParseForm drains the body of a form-urlencoded POST/PUT/PATCH and

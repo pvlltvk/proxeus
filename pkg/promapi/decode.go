@@ -19,6 +19,8 @@ import (
 	"github.com/prometheus/prometheus/tsdb/chunkenc"
 	"github.com/prometheus/prometheus/tsdb/chunks"
 	"github.com/prometheus/prometheus/util/annotations"
+
+	"github.com/pvlltvk/proxeus/pkg/querybudget"
 )
 
 // annotationPosSuffix matches the " (line:col)" suffix that upstream's
@@ -141,8 +143,10 @@ func (s *SeriesSet) At() storage.Series                { return s.series[s.idx] 
 func (s *SeriesSet) Err() error                        { return s.err }
 func (s *SeriesSet) Warnings() annotations.Annotations { return s.warnings }
 
-// DecodeSeriesSet streams an API response body into a storage.SeriesSet.
-func DecodeSeriesSet(body []byte) storage.SeriesSet {
+// DecodeSeriesSet streams an API response body into a storage.SeriesSet. Every
+// decoded sample is charged to budget (nil for none); the decode stops with the
+// budget's error as soon as it is used up.
+func DecodeSeriesSet(body []byte, budget *querybudget.Budget) storage.SeriesSet {
 	iter := jsonCfg.BorrowIterator(body)
 	defer jsonCfg.ReturnIterator(iter)
 
@@ -196,14 +200,14 @@ func DecodeSeriesSet(body []byte) storage.SeriesSet {
 		return NewSeriesSet(nil, anns, &ResponseError{Type: errType, Msg: errMsg})
 	}
 
-	series, seriesAnns, err := decodeResult(resultType, resultBytes)
+	series, seriesAnns, err := decodeResult(resultType, resultBytes, budget)
 	if err != nil {
 		return NewSeriesSet(nil, anns, err)
 	}
 	return NewSeriesSet(series, anns.Merge(seriesAnns), nil)
 }
 
-func decodeResult(resultType string, body []byte) ([]storage.Series, annotations.Annotations, error) {
+func decodeResult(resultType string, body []byte, budget *querybudget.Budget) ([]storage.Series, annotations.Annotations, error) {
 	if len(body) == 0 {
 		return nil, nil, nil
 	}
@@ -212,9 +216,16 @@ func decodeResult(resultType string, body []byte) ([]storage.Series, annotations
 
 	switch resultType {
 	case "vector":
-		return decodeVector(iter), nil, iter.Error
+		series, err := decodeVector(iter, budget)
+		if err != nil {
+			return nil, nil, err
+		}
+		return series, nil, iter.Error
 	case "matrix":
-		series, anns := decodeMatrix(iter)
+		series, anns, err := decodeMatrix(iter, budget)
+		if err != nil {
+			return nil, nil, err
+		}
 		return series, anns, iter.Error
 	case "scalar":
 		t, f := decodeSamplePair(iter)
@@ -227,10 +238,13 @@ func decodeResult(resultType string, body []byte) ([]storage.Series, annotations
 	}
 }
 
-func decodeVector(iter *jsoniter.Iterator) []storage.Series {
+func decodeVector(iter *jsoniter.Iterator, budget *querybudget.Budget) ([]storage.Series, error) {
 	var out []storage.Series
 	var b labels.ScratchBuilder
 	for iter.ReadArray() {
+		if err := budget.AddSamples(1); err != nil {
+			return nil, err
+		}
 		b.Reset()
 		var sample chunks.Sample
 		for k := iter.ReadObject(); k != ""; k = iter.ReadObject() {
@@ -250,10 +264,10 @@ func decodeVector(iter *jsoniter.Iterator) []storage.Series {
 		b.Sort()
 		out = append(out, NewSeries(b.Labels(), []chunks.Sample{sample}))
 	}
-	return out
+	return out, nil
 }
 
-func decodeMatrix(iter *jsoniter.Iterator) ([]storage.Series, annotations.Annotations) {
+func decodeMatrix(iter *jsoniter.Iterator, budget *querybudget.Budget) ([]storage.Series, annotations.Annotations, error) {
 	var out []storage.Series
 	var anns annotations.Annotations
 	var b labels.ScratchBuilder
@@ -267,12 +281,18 @@ func decodeMatrix(iter *jsoniter.Iterator) ([]storage.Series, annotations.Annota
 				readMetric(iter, &b)
 			case "values":
 				for iter.ReadArray() {
+					if err := budget.AddSamples(1); err != nil {
+						return nil, nil, err
+					}
 					t, f := decodeSamplePair(iter)
 					samples = append(samples, floatSample{t, f})
 				}
 			case "histograms":
 				hadHist = true
 				for iter.ReadArray() {
+					if err := budget.AddSamples(1); err != nil {
+						return nil, nil, err
+					}
 					t, fh := decodeHistogramPair(iter)
 					samples = append(samples, histSample{t, fh})
 				}
@@ -292,7 +312,7 @@ func decodeMatrix(iter *jsoniter.Iterator) ([]storage.Series, annotations.Annota
 		}
 		out = append(out, NewSeries(lbls, samples))
 	}
-	return out, anns
+	return out, anns, nil
 }
 
 // customBucketsDrift reports whether the native-histogram samples of one series

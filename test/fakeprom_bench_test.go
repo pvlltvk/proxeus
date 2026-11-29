@@ -206,7 +206,7 @@ func countResponse(b *testing.B, reqURL string) (series, samples int) {
 		b.Fatalf("query_range: status %d: %.200s", resp.StatusCode, body)
 	}
 
-	ss := promapi.DecodeSeriesSet(body)
+	ss := promapi.DecodeSeriesSet(body, nil)
 	for ss.Next() {
 		series++
 		it := ss.At().Iterator(nil)

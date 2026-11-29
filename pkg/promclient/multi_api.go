@@ -18,6 +18,7 @@ import (
 
 	"github.com/pvlltvk/proxeus/pkg/promapi"
 	"github.com/pvlltvk/proxeus/pkg/promhttputil"
+	"github.com/pvlltvk/proxeus/pkg/querybudget"
 )
 
 // Since these error types magically add in their own prefixes, we need to get
@@ -230,8 +231,12 @@ func (m *MultiAPI) isolateFingerprints() {
 // abortOnError reports whether an error from one backend should abort the whole
 // fan-out immediately. In partial-response mode a single failure is tolerated,
 // so we never abort early; otherwise we abort as soon as a fingerprint bucket
-// can no longer reach requiredCount.
-func (m *MultiAPI) abortOnError(ls model.Fingerprint, outstanding, success map[model.Fingerprint]int) bool {
+// can no longer reach requiredCount. A query budget breach always aborts: it
+// says nothing about the backend, and what the others returned is not an answer.
+func (m *MultiAPI) abortOnError(err error, ls model.Fingerprint, outstanding, success map[model.Fingerprint]int) bool {
+	if querybudget.Exceeded(err) {
+		return true
+	}
 	if m.partialResponse {
 		return false
 	}
@@ -369,7 +374,7 @@ func scatterGather[T any](
 			warnings.AddWarnings(ret.warnings)
 			outstanding[ret.ls]--
 			if ret.err != nil {
-				if m.abortOnError(ret.ls, outstanding, successMap) {
+				if m.abortOnError(ret.err, ret.ls, outstanding, successMap) {
 					return nil, warnings, ret.err
 				}
 				if m.partialResponse {
@@ -505,7 +510,7 @@ func (m *MultiAPI) scatterMerge(ctx context.Context, op string, call func(contex
 			outstandingRequests[ret.ls]--
 			warnings = MergeAnnotations(warnings, ret.ss.Warnings())
 			if err := NormalizePromError(ret.ss.Err()); err != nil {
-				if m.abortOnError(ret.ls, outstandingRequests, successMap) {
+				if m.abortOnError(err, ret.ls, outstandingRequests, successMap) {
 					return promapi.NewSeriesSet(nil, warnings, err)
 				}
 				if m.partialResponse {
