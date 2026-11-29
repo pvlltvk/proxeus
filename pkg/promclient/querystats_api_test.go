@@ -140,7 +140,7 @@ func TestQueryStatsAPI_RecordsExactCounts(t *testing.T) {
 		}
 		got := st.Requests[0]
 		want := querystats.RequestStats{
-			Group: "g1", Op: "query", Path: querystats.PathPushdown, Query: "sum(m)",
+			Group: "g1", Ordinal: 1, Op: "query", Path: querystats.PathPushdown, Query: "sum(m)",
 			Start: 1700000000, End: 1700000000, Series: 3, Samples: 12, Status: querystats.StatusSuccess,
 		}
 		got.Duration = 0
@@ -170,7 +170,7 @@ func TestQueryStatsAPI_RecordsExactCounts(t *testing.T) {
 		}
 		got := st.Requests[0]
 		want := querystats.RequestStats{
-			Group: "g1", Op: "query_range", Path: querystats.PathPushdown, Query: "sum(m)",
+			Group: "g1", Ordinal: 1, Op: "query_range", Path: querystats.PathPushdown, Query: "sum(m)",
 			Start: 1700000000, End: 1700003600, Step: 15, Series: 3, Samples: 12, Status: querystats.StatusSuccess,
 		}
 		got.Duration = 0
@@ -324,7 +324,7 @@ func TestQueryStatsAPI_GetValueRecordsSelector(t *testing.T) {
 	}
 	got := st.Requests[0]
 	want := querystats.RequestStats{
-		Group: "g1", Op: "get_value", Path: querystats.PathRaw, Query: `{__name__="up",job=~"api.*"}`,
+		Group: "g1", Ordinal: 1, Op: "get_value", Path: querystats.PathRaw, Query: `{__name__="up",job=~"api.*"}`,
 		Start: 1700000000, End: 1700000300, Series: 3, Samples: 12, Status: querystats.StatusSuccess,
 	}
 	got.Duration = 0

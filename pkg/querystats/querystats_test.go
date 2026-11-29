@@ -676,3 +676,73 @@ func TestRecorder_PlanFull(t *testing.T) {
 		t.Fatalf("PlanFull = false after %d stored decisions", MaxDecisions)
 	}
 }
+
+func TestPlan_KeepsEnclosingDecision_WhenInnerOnesOverflow(t *testing.T) {
+	const inner = 150
+	r := NewRecorder(testGroups())
+	calls := 0
+	outer := r.BeginDecision("subquery", func() string { calls++; return "outer" }, 0)
+	e := r.Begin(req(0, "m"))
+	e.req.Decision = outer
+	for i := 0; i < inner; i++ {
+		d := r.BeginDecision("k", func() string { calls++; return fmt.Sprintf("inner%d", i) }, 1)
+		d.Finish("res", "why")
+	}
+	outer.Finish("res", "why")
+	e.Finish(1, 1, nil)
+
+	s := r.Stats()
+	if len(s.Plan) != MaxDecisions {
+		t.Fatalf("got %d plan entries, want %d", len(s.Plan), MaxDecisions)
+	}
+	if s.Plan[0].Query != "outer" {
+		t.Errorf("plan[0].Query = %q, want outer", s.Plan[0].Query)
+	}
+	if s.Plan[MaxDecisions-1].Query != fmt.Sprintf("inner%d", MaxDecisions-2) {
+		t.Errorf("last plan entry = %q, want inner%d", s.Plan[MaxDecisions-1].Query, MaxDecisions-2)
+	}
+	if s.PlanTruncated != inner+1-MaxDecisions {
+		t.Errorf("PlanTruncated = %d, want %d", s.PlanTruncated, inner+1-MaxDecisions)
+	}
+	if calls != MaxDecisions+1 {
+		t.Errorf("query() called %d times, want %d", calls, MaxDecisions+1)
+	}
+	if s.Requests[0].Decision == nil || *s.Requests[0].Decision != 0 {
+		t.Errorf("request decision = %v, want 0", s.Requests[0].Decision)
+	}
+}
+
+func TestPlan_EvictedDecision_RendersRequestNull(t *testing.T) {
+	r := NewRecorder(testGroups())
+	open := r.BeginDecision("k", func() string { return "open" }, 0)
+	var last *Decision
+	for i := 0; i < MaxDecisions; i++ {
+		last = r.BeginDecision("k", func() string { return "q" }, 1)
+		last.Finish("res", "why")
+	}
+	e := r.Begin(req(0, "m"))
+	e.req.Decision = last
+	e.Finish(1, 1, nil)
+	open.Finish("res", "why")
+
+	s := r.Stats()
+	if len(s.Plan) != MaxDecisions || s.Plan[0].Query != "open" {
+		t.Fatalf("plan[0] = %+v of %d, want the open decision first", s.Plan[0], len(s.Plan))
+	}
+	if s.PlanTruncated != 1 {
+		t.Errorf("PlanTruncated = %d, want 1", s.PlanTruncated)
+	}
+	if s.Requests[0].Decision != nil {
+		t.Errorf("request decision = %d, want nil for an evicted decision", *s.Requests[0].Decision)
+	}
+}
+
+func TestRequestStats_CarryGroupOrdinal(t *testing.T) {
+	rec := NewRecorder([]Group{{Name: "same", Ordinal: 0}, {Name: "same", Ordinal: 1}})
+	rec.Begin(Request{GroupOrdinal: 1, Op: "query"}).Finish(1, 1, nil)
+	rec.Begin(Request{GroupOrdinal: 0, Op: "query"}).Finish(1, 1, nil)
+	got := rec.Stats().Requests
+	if len(got) != 2 || got[0].Ordinal != 1 || got[1].Ordinal != 0 {
+		t.Fatalf("request ordinals = %+v, want [1 0]", got)
+	}
+}

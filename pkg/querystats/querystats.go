@@ -65,7 +65,7 @@ type Recorder struct {
 	truncated int
 
 	decisionsBegun int
-	plan           []storedDecision // finished decisions in finish order, at most MaxDecisions
+	plan           []storedDecision // the finished decisions with the lowest seq, at most MaxDecisions
 	planTruncated  int
 	requestDecs    []*Decision           // parallel to requests
 	droppedTo      map[int]map[int]int64 // loser ordinal -> winner ordinal -> series
@@ -74,6 +74,7 @@ type Recorder struct {
 type storedDecision struct {
 	DecisionStats
 	seq int
+	d   *Decision
 }
 
 // NewRecorder returns a Recorder whose output lists groups, in ordinal order,
@@ -197,6 +198,7 @@ func (e *Entry) finish(series, samples int64, err error) {
 	}
 	rs := &RequestStats{
 		Group:    g.Name,
+		Ordinal:  g.Ordinal,
 		Op:       e.req.Op,
 		Path:     e.req.Path,
 		Query:    e.req.Query,
@@ -277,6 +279,7 @@ type GroupStats struct {
 // Duration are seconds.
 type RequestStats struct {
 	Group    string  `json:"group"`
+	Ordinal  int     `json:"ordinal"`
 	Op       string  `json:"op"`
 	Path     string  `json:"path,omitempty"`
 	Query    string  `json:"query"`
@@ -317,8 +320,9 @@ func PathFromContext(ctx context.Context) string {
 	return p
 }
 
-// MaxDecisions is how many plan decisions a Recorder keeps. Only finished
-// decisions count towards it.
+// MaxDecisions is how many plan decisions a Recorder keeps: the finished ones
+// that began first. An enclosing decision begins before, and finishes after,
+// the decisions inside it, so it must be able to evict them.
 const MaxDecisions = 100
 
 // Decision is one planning decision, numbered when it begins.
@@ -352,9 +356,9 @@ func (r *Recorder) BeginDecision(kind string, query func() string, depth int) *D
 	return d
 }
 
-// PlanFull reports whether MaxDecisions decisions are stored already. The plan
-// never shrinks, so a decision begun now would only count towards
-// PlanTruncated. It is true for a nil Recorder.
+// PlanFull reports whether MaxDecisions decisions are stored already. A
+// decision begun now has a higher seq than every stored one, so it would only
+// count towards PlanTruncated. It is true for a nil Recorder.
 func (r *Recorder) PlanFull() bool {
 	if r == nil {
 		return true
@@ -364,8 +368,9 @@ func (r *Recorder) PlanFull() bool {
 	return len(r.plan) >= MaxDecisions
 }
 
-// Finish records the outcome of d, unless MaxDecisions are already stored, in
-// which case it only counts towards PlanTruncated.
+// Finish records the outcome of d. With MaxDecisions already stored, the
+// decision with the highest seq, d or a stored one, is dropped and counts
+// towards PlanTruncated.
 func (d *Decision) Finish(result, reason string) {
 	if d == nil {
 		return
@@ -376,15 +381,27 @@ func (d *Decision) Finish(result, reason string) {
 	if d.state != decisionOpen {
 		return
 	}
-	if len(r.plan) >= MaxDecisions {
-		d.state = decisionDropped
+	slot := len(r.plan)
+	if slot >= MaxDecisions {
+		slot = 0
+		for i, s := range r.plan {
+			if s.seq > r.plan[slot].seq {
+				slot = i
+			}
+		}
 		r.planTruncated++
-		return
+		if r.plan[slot].seq < d.seq {
+			d.state = decisionDropped
+			return
+		}
+		r.plan[slot].d.state = decisionDropped
+	} else {
+		r.plan = append(r.plan, storedDecision{})
 	}
 	d.state = decisionStored
-	r.plan = append(r.plan, storedDecision{seq: d.seq, DecisionStats: DecisionStats{
+	r.plan[slot] = storedDecision{seq: d.seq, d: d, DecisionStats: DecisionStats{
 		Kind: d.kind, Query: d.query(), Result: result, Reason: reason, Depth: d.depth,
-	}})
+	}}
 }
 
 // Discard drops d without using a slot in the plan.
