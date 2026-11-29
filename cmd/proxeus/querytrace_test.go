@@ -55,8 +55,8 @@ type traceSample struct {
 	holeFrom, holeTo int
 }
 
-// newTraceBackend serves the Prometheus API over a storage holding x for the
-// given series, the way a real backend does.
+// newTraceBackend serves the Prometheus API over a storage holding x and the classic
+// histogram y_bucket for the given series, the way a real backend does.
 func newTraceBackend(t *testing.T, series ...traceSample) string {
 	t.Helper()
 	st := teststorage.New(t)
@@ -66,9 +66,16 @@ func newTraceBackend(t *testing.T, series ...traceSample) string {
 			if s.holeFrom != s.holeTo && sec < -s.holeTo*60 && sec >= -s.holeFrom*60 {
 				continue
 			}
+			ts := traceNow.Add(time.Duration(sec) * time.Second).UnixMilli()
 			lbls := labels.FromStrings("__name__", "x", "job", s.job, "instance", s.instance)
-			if _, err := app.Append(0, lbls, traceNow.Add(time.Duration(sec)*time.Second).UnixMilli(), 1); err != nil {
+			if _, err := app.Append(0, lbls, ts, 1); err != nil {
 				t.Fatal(err)
+			}
+			for i, le := range []string{"0.1", "1", "10", "+Inf"} {
+				bucket := labels.FromStrings("__name__", "y_bucket", "job", s.job, "instance", s.instance, "le", le)
+				if _, err := app.Append(0, bucket, ts, float64((sec+600)/15*(i+1))); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 	}
@@ -282,7 +289,7 @@ func TestQueryTraceE2E_FallbackCallPushesInnerAggregate(t *testing.T) {
 	h := newTraceHarness(t, false)
 	for _, endpoint := range traceEndpoints {
 		t.Run(endpoint, func(t *testing.T) {
-			st, _ := h.traceBackends(t, endpoint, "histogram_quantile(0.9, sum by (le) (rate(y_bucket[5m])))")
+			st, generic := h.traceBackends(t, endpoint, "histogram_quantile(0.9, sum by (le) (rate(y_bucket[5m])))")
 
 			if len(st.Plan) != 2 {
 				t.Fatalf("plan = %+v, want two decisions", st.Plan)
@@ -293,10 +300,13 @@ func TestQueryTraceE2E_FallbackCallPushesInnerAggregate(t *testing.T) {
 			if p := st.Plan[1]; p.Kind != "aggregate" || p.Result != "pushed" || p.Depth != 1 || p.Query != "sum by (le) (rate(y_bucket[5m]))" {
 				t.Fatalf("plan[1] = %+v, want the inner aggregate pushed at depth 1", p)
 			}
+			requireTraceRequests(t, st, generic, querystats.PathPushdown, intPtr(1))
+			seen := map[string]int{}
 			for _, r := range st.Requests {
-				if r.Decision == nil || *r.Decision != 1 {
-					t.Fatalf("request %+v, want decision 1", r)
-				}
+				seen[r.Group]++
+			}
+			if len(st.Requests) != 2 || seen["first"] != 1 || seen["second"] != 1 {
+				t.Fatalf("requests per group = %v (%+v), want one each for first and second", seen, st.Requests)
 			}
 		})
 	}
