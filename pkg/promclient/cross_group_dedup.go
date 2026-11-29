@@ -9,6 +9,7 @@ import (
 
 	"github.com/pvlltvk/proxeus/pkg/promapi"
 	"github.com/pvlltvk/proxeus/pkg/promhttputil"
+	"github.com/pvlltvk/proxeus/pkg/querystats"
 )
 
 // dedupSeriesSets merges N per-backend SeriesSets in a single pass, resolving
@@ -32,6 +33,7 @@ func dedupSeriesSets(sets []ordinalSeriesSet, ignore []string, stats *promhttput
 type dedupGapOpts struct {
 	fillGaps bool
 	gap      model.Time // 0 = auto, see promhttputil.GapThreshold
+	rec      *querystats.Recorder
 }
 
 // dedupSeriesSetsFillGaps is dedupSeriesSets that, with opts.fillGaps, fills
@@ -111,11 +113,15 @@ func dedupSeriesSetsFillGaps(sets []ordinalSeriesSet, ignore []string, opts dedu
 	// Map iteration order does not matter: Record only increments counters, and
 	// each bucket's fill only touches its own result[idx] slot.
 	for _, e := range buckets {
+		if len(e.losers) > 0 {
+			opts.rec.RecordWin(e.ordinal)
+		}
 		for _, loser := range e.losers {
 			stats.Record(e.ordinal, loser)
+			opts.rec.RecordDrop(e.ordinal, loser)
 		}
 		if opts.fillGaps && len(e.members) > 1 {
-			result[e.idx] = fillBucketGaps(e.members, opts.gap)
+			result[e.idx] = fillBucketGaps(e.members, opts.gap, opts.rec)
 		}
 	}
 
@@ -134,7 +140,7 @@ type dedupBucketMember struct {
 
 // fillBucketGaps returns the lowest-ordinal member, with its labels, gap-filled
 // from the others.
-func fillBucketGaps(members []dedupBucketMember, gap model.Time) storage.Series {
+func fillBucketGaps(members []dedupBucketMember, gap model.Time, rec *querystats.Recorder) storage.Series {
 	sort.Slice(members, func(i, j int) bool { return members[i].ordinal < members[j].ordinal })
 
 	base := seriesToSampleStream(members[0].series)
@@ -144,7 +150,12 @@ func fillBucketGaps(members []dedupBucketMember, gap model.Time) storage.Series 
 	}
 
 	threshold := promhttputil.GapThreshold(gap, base, firstOrNil(fillers))
-	merged, _ := promhttputil.PriorityMergeSampleStream(base, fillers, threshold)
+	merged, fill := promhttputil.PriorityMergeSampleStream(base, fillers, threshold)
+	for i, n := range fill.Filled {
+		if n > 0 {
+			rec.RecordFilled(members[i+1].ordinal, n)
+		}
+	}
 	return sampleStreamToSeries(merged, members[0].series.Labels())
 }
 
