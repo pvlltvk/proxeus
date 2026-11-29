@@ -352,6 +352,18 @@ func (r *Recorder) BeginDecision(kind string, query func() string, depth int) *D
 	return d
 }
 
+// PlanFull reports whether MaxDecisions decisions are stored already. The plan
+// never shrinks, so a decision begun now would only count towards
+// PlanTruncated. It is true for a nil Recorder.
+func (r *Recorder) PlanFull() bool {
+	if r == nil {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.plan) >= MaxDecisions
+}
+
 // Finish records the outcome of d, unless MaxDecisions are already stored, in
 // which case it only counts towards PlanTruncated.
 func (d *Decision) Finish(result, reason string) {

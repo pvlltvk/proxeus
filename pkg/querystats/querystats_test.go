@@ -659,3 +659,20 @@ func TestDedup_AndPlan_AreConsistent_UnderConcurrency(t *testing.T) {
 		t.Errorf("g1 droppedTo = %+v, want one entry with series=%d", g1.DroppedTo, total)
 	}
 }
+
+func TestRecorder_PlanFull(t *testing.T) {
+	var nilRec *Recorder
+	if !nilRec.PlanFull() {
+		t.Fatal("nil recorder: PlanFull = false, want true")
+	}
+	rec := NewRecorder(nil)
+	for i := 0; i < MaxDecisions; i++ {
+		if rec.PlanFull() {
+			t.Fatalf("PlanFull = true after %d stored decisions", i)
+		}
+		rec.BeginDecision("aggregate", func() string { return "q" }, 0).Finish("pushed", "")
+	}
+	if !rec.PlanFull() {
+		t.Fatalf("PlanFull = false after %d stored decisions", MaxDecisions)
+	}
+}

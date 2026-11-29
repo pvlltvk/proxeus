@@ -15,6 +15,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/pvlltvk/proxeus/pkg/promclient"
+	"github.com/pvlltvk/proxeus/pkg/querystats"
 )
 
 // NodeReplacer replaces promql Nodes with more efficient-to-fetch ones. This works by taking lower-layer
@@ -40,16 +41,35 @@ func (p *ProxyStorage) NodeReplacer(ctx context.Context, s *parser.EvalStmt, nod
 	// handed a node we already replaced -- parser.Walk descends into the
 	// replacement, and those visits aren't decisions.
 	if kind := pushdownNodeKind(node); kind != "" {
+		var d *querystats.Decision
+		if rec := querystats.FromContext(ctx); rec != nil {
+			// Format now: pushing removes selector offsets and a pushed
+			// subquery has its Expr replaced, so String() at Finish time would
+			// not be the PromQL the decision was made on.
+			var query string
+			if !rec.PlanFull() {
+				query = node.String()
+			}
+			depth := len(path)
+			if parent := querystats.DecisionFromContext(ctx); parent != nil {
+				depth += parent.Depth() + 1
+			}
+			d = rec.BeginDecision(kind, func() string { return query }, depth)
+			r.ctx = querystats.WithDecision(ctx, d)
+		}
 		defer func() {
 			switch {
 			case retErr != nil || r.revisit:
+				d.Discard()
 			case retNode != nil:
 				pushdownNodes.WithLabelValues(kind, resultPushed, "").Inc()
+				d.Finish(resultPushed, "")
 				if pushed := subqueryInnerPushdownTracker(ctx); pushed != nil {
 					*pushed = true
 				}
 			default:
 				pushdownNodes.WithLabelValues(kind, resultFallback, r.reason).Inc()
+				d.Finish(resultFallback, r.reason)
 			}
 		}()
 	}
