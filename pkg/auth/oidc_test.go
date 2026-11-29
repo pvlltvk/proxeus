@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 type testIssuer struct {
 	url    string
 	signer jose.Signer
+
+	keyFetches atomic.Int32
 }
 
 func newTestIssuer(t *testing.T) *testIssuer {
@@ -50,6 +53,7 @@ func newTestIssuer(t *testing.T) *testIssuer {
 		}`, issuer.url, issuer.url, issuer.url, issuer.url)
 	})
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, r *http.Request) {
+		issuer.keyFetches.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{
 			Key:       key.Public(),
@@ -91,6 +95,62 @@ func (i *testIssuer) token(t *testing.T, claims map[string]interface{}) string {
 		t.Fatalf("serializing token: %v", err)
 	}
 	return raw
+}
+
+// go-oidc re-fetches the JWKS for every token with an unknown kid, and a forged
+// token gets that far; the fetches must be rate-limited.
+func TestOIDCForgedKidsDoNotRefetchJWKS(t *testing.T) {
+	issuer := newTestIssuer(t)
+	cfg := configFromYAML(t, fmt.Sprintf("oidc:\n  issuer_url: %s\n  client_id: proxeus\n  username_claim: preferred_username", issuer.url))
+	a, err := New(context.Background(), cfg, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	forgeryKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generating key: %v", err)
+	}
+	status := func(token string) int {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/query", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		a.Middleware(identityHandler(new(Identity))).ServeHTTP(w, req)
+		return w.Code
+	}
+
+	for i := 0; i < 20; i++ {
+		signer, err := jose.NewSigner(
+			jose.SigningKey{Algorithm: jose.RS256, Key: jose.JSONWebKey{Key: forgeryKey, KeyID: fmt.Sprintf("forged-%d", i)}},
+			(&jose.SignerOptions{}).WithType("JWT"),
+		)
+		if err != nil {
+			t.Fatalf("creating signer: %v", err)
+		}
+		payload := fmt.Sprintf(`{"iss":%q,"aud":"proxeus","preferred_username":"mallory","exp":%d}`, issuer.url, time.Now().Add(time.Hour).Unix())
+		jws, err := signer.Sign([]byte(payload))
+		if err != nil {
+			t.Fatalf("signing: %v", err)
+		}
+		raw, err := jws.CompactSerialize()
+		if err != nil {
+			t.Fatalf("serializing: %v", err)
+		}
+		if code := status(raw); code != http.StatusUnauthorized {
+			t.Fatalf("forged token %d: status = %d, want %d", i, code, http.StatusUnauthorized)
+		}
+	}
+	if n := issuer.keyFetches.Load(); n > 1 {
+		t.Fatalf("JWKS fetched %d times for forged tokens, want at most 1", n)
+	}
+
+	valid := issuer.token(t, map[string]interface{}{"aud": "proxeus", "preferred_username": "alice"})
+	if code := status(valid); code != http.StatusOK {
+		t.Fatalf("valid token: status = %d, want %d", code, http.StatusOK)
+	}
+	if n := issuer.keyFetches.Load(); n > 1 {
+		t.Fatalf("JWKS fetched %d times in total, want at most 1", n)
+	}
 }
 
 func TestOIDCProvider(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -15,6 +16,33 @@ import (
 // fails the boot instead of hanging it.
 const discoveryTimeout = 30 * time.Second
 
+// jwksRefreshInterval is the shortest time between two fetches of the issuer's
+// JWKS. go-oidc re-fetches whenever a token carries an unknown `kid`, and checks
+// `iss` and `exp` before the signature, so without this a forged token is
+// enough to make proxeus hit the issuer on every request.
+const jwksRefreshInterval = 10 * time.Second
+
+// throttledTransport lets one request per interval through; the others fail
+// without touching the network.
+type throttledTransport struct {
+	next     http.RoundTripper
+	interval time.Duration
+
+	mtx  sync.Mutex
+	last time.Time
+}
+
+func (t *throttledTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	t.mtx.Lock()
+	if !t.last.IsZero() && time.Since(t.last) < t.interval {
+		t.mtx.Unlock()
+		return nil, fmt.Errorf("JWKS refreshed less than %s ago", t.interval)
+	}
+	t.last = time.Now()
+	t.mtx.Unlock()
+	return t.next.RoundTrip(r)
+}
+
 type oidcProvider struct {
 	verifier      *oidc.IDTokenVerifier
 	clientID      string
@@ -23,7 +51,8 @@ type oidcProvider struct {
 }
 
 // newOIDCProvider fetches the issuer's discovery document and builds the token
-// verifier from it. The JWKS behind it is fetched lazily and cached by go-oidc.
+// verifier from it. The JWKS behind it is fetched lazily and cached by go-oidc,
+// with refreshes rate-limited by throttledTransport.
 func newOIDCProvider(ctx context.Context, cfg *OIDCConfig) (*oidcProvider, error) {
 	discoveryCtx, cancel := context.WithTimeout(ctx, discoveryTimeout)
 	defer cancel()
@@ -33,10 +62,14 @@ func newOIDCProvider(ctx context.Context, cfg *OIDCConfig) (*oidcProvider, error
 		return nil, fmt.Errorf("auth.oidc: discovery of %s failed: %w", cfg.IssuerURL, err)
 	}
 
+	// Not derived from ctx: the key set keeps this context for its whole life.
+	jwksClient := &http.Client{Transport: &throttledTransport{next: http.DefaultTransport, interval: jwksRefreshInterval}}
+	keySetCtx := oidc.ClientContext(context.Background(), jwksClient)
+
 	return &oidcProvider{
 		// The audience is checked below rather than by go-oidc, which only
 		// looks at `aud` -- see verifyAudience.
-		verifier: provider.Verifier(&oidc.Config{
+		verifier: provider.VerifierContext(keySetCtx, &oidc.Config{
 			ClientID:          cfg.ClientID,
 			SkipClientIDCheck: true,
 			SkipIssuerCheck:   cfg.SkipIssuerVerification,
