@@ -396,6 +396,18 @@ Grafana Mimir takes with `grafana/mimir-prometheus`.
 **Query performance** targets the slowest backend in the fan-out. Pushdown keeps aggregate queries from dragging raw
 series across the network.
 
+**Query memory.** `--query.max-samples` only limits what the PromQL engine loads, after every backend response has been
+decoded. `--query.max-backend-samples` bounds the decoding itself: it is a budget of decoded samples per query, shared by
+every response the query triggers (all `server_group`s and targets, JSON, VictoriaMetrics export and remote_read). The
+decode stops at the sample that breaks it, and so does a response body of more than 64 bytes per budgeted sample, so a
+huge response is not buffered first. The query then fails with HTTP 422 and `query processing would load too many
+samples into memory from backends`, also with `cross_group_partial_response`, `ignore_error` and `downgrade_error`: a
+budget breach says nothing about a backend, and partial data would mislead. The default, `0`, uses the value of
+`--query.max-samples`; a negative value turns the budget off. Set a container memory limit as before, and size it for
+the worst case of `--query.max-backend-samples` × `--query.max-concurrency` queries in flight, at roughly 100 bytes per
+sample (decoded samples and the response body). Without `--query.max-concurrency` the number of queries is unbounded,
+and so is that product.
+
 **Layering** works — proxeus in front of proxeus is fine, since it is itself a Prometheus-compatible API endpoint.
 
 **Monitoring proxeus itself:** scrape its `/metrics` and import

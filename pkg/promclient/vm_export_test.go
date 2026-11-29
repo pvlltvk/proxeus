@@ -166,7 +166,7 @@ func TestDecodeExportSeriesSet(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ss := decodeExportSeriesSet(strings.NewReader(tc.body))
+			ss := decodeExportSeriesSet(strings.NewReader(tc.body), nil)
 			if tc.wantErr != "" {
 				if err := ss.Err(); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
@@ -192,7 +192,7 @@ func TestDecodeExportSeriesSetLargeLine(t *testing.T) {
 		t.Fatalf("test body is only %d bytes, too small to cover the scanner limit", len(body))
 	}
 
-	ss := decodeExportSeriesSet(bytes.NewReader(body))
+	ss := decodeExportSeriesSet(bytes.NewReader(body), nil)
 	if !ss.Next() {
 		t.Fatalf("no series decoded: %v", ss.Err())
 	}
@@ -235,7 +235,7 @@ func buildLineOfSize(n int) []byte {
 func TestDecodeExportSeriesSetLineSizeLimit(t *testing.T) {
 	t.Run("largest line that still decodes", func(t *testing.T) {
 		line := buildLineOfSize(exportMaxLineBytes - 1)
-		ss := decodeExportSeriesSet(bytes.NewReader(append(line, '\n')))
+		ss := decodeExportSeriesSet(bytes.NewReader(append(line, '\n')), nil)
 		if !ss.Next() {
 			t.Fatalf("no series decoded: %v", ss.Err())
 		}
@@ -245,7 +245,7 @@ func TestDecodeExportSeriesSetLineSizeLimit(t *testing.T) {
 	})
 	t.Run("one byte over the limit errors instead of panicking", func(t *testing.T) {
 		line := buildLineOfSize(exportMaxLineBytes)
-		ss := decodeExportSeriesSet(bytes.NewReader(append(line, '\n')))
+		ss := decodeExportSeriesSet(bytes.NewReader(append(line, '\n')), nil)
 		if ss.Next() {
 			t.Fatalf("expected no series, got one")
 		}
@@ -559,7 +559,7 @@ func BenchmarkDecodeExportSeriesSet(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		ss := decodeExportSeriesSet(bytes.NewReader(body))
+		ss := decodeExportSeriesSet(bytes.NewReader(body), nil)
 		for ss.Next() {
 			_ = ss.At().Labels()
 		}
@@ -575,7 +575,7 @@ func BenchmarkDecodeMatrixSeriesSet(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		ss := promapi.DecodeSeriesSet(body)
+		ss := promapi.DecodeSeriesSet(body, nil)
 		for ss.Next() {
 			_ = ss.At().Labels()
 		}
