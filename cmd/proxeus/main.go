@@ -203,10 +203,17 @@ var reactRouteSet = map[string]bool{
 	"/cardinality":            true,
 }
 
-// uiRedirects sends Mantine pages proxeus replaces to its own page. The
-// TSDB status page would show proxeus's empty head.
+// uiRedirects sends Mantine pages proxeus replaces to its own page, or to the
+// query page when it has nothing to show. The TSDB status page would show
+// proxeus's empty head. proxeus has no rules, alerts, scrape targets or
+// Alertmanagers, so the other pages are always empty.
 var uiRedirects = map[string]string{
-	"/tsdb-status": "/cardinality",
+	"/tsdb-status":            "/cardinality",
+	"/rules":                  "/query",
+	"/alerts":                 "/query",
+	"/targets":                "/query",
+	"/service-discovery":      "/query",
+	"/alertmanager-discovery": "/query",
 }
 
 // uiRedirect returns where urlPath (full, possibly route-prefixed) redirects
