@@ -9,6 +9,7 @@ import (
 	v1 "github.com/prometheus/client_golang/api/prometheus/v1"
 	"github.com/prometheus/common/model"
 
+	"github.com/pvlltvk/proxeus/pkg/promhttputil"
 	"github.com/pvlltvk/proxeus/pkg/querystats"
 )
 
@@ -172,5 +173,27 @@ func TestCrossGroupDedupStats_NoRecorderLeavesResultUnchanged(t *testing.T) {
 	}
 	if rec.Stats().Groups[0].Dedup.SeriesWon != 1 {
 		t.Fatalf("recorder saw SeriesWon=%d, want 1", rec.Stats().Groups[0].Dedup.SeriesWon)
+	}
+}
+
+func TestCrossGroupDedupStats_SameGroupCollapseRecordsNothing(t *testing.T) {
+	rec := querystats.NewRecorder([]querystats.Group{{Name: "g0", Ordinal: 0}, {Name: "g1", Ordinal: 1}})
+	sets := []ordinalSeriesSet{
+		setOf(0,
+			series(oneFloat(0, 1), "__name__", "cpu", "replica", "a"),
+			series(oneFloat(0, 2), "__name__", "cpu", "replica", "b"),
+		),
+		setOf(1, series(oneFloat(0, 3), "__name__", "mem")),
+	}
+
+	ss := dedupSeriesSetsFillGaps(sets, []string{"replica"}, dedupGapOpts{rec: rec}, &promhttputil.DedupStats{})
+	for ss.Next() {
+	}
+
+	for _, g := range rec.Stats().Groups {
+		d := g.Dedup
+		if d.SeriesWon != 0 || d.SeriesDropped != 0 || d.SamplesFilled != 0 || len(d.DroppedTo) != 0 {
+			t.Fatalf("group %d dedup = %+v, want all zero for a same-group collapse", g.Ordinal, d)
+		}
 	}
 }

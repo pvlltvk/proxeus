@@ -113,11 +113,18 @@ func dedupSeriesSetsFillGaps(sets []ordinalSeriesSet, ignore []string, opts dedu
 	// Map iteration order does not matter: Record only increments counters, and
 	// each bucket's fill only touches its own result[idx] slot.
 	for _, e := range buckets {
-		if len(e.losers) > 0 {
-			opts.rec.RecordWin(e.ordinal)
-		}
+		won := false
 		for _, loser := range e.losers {
 			stats.Record(e.ordinal, loser)
+			// Two series of one group that reduce to the same labels are not a
+			// cross-group collision.
+			if loser == e.ordinal {
+				continue
+			}
+			if !won {
+				opts.rec.RecordWin(e.ordinal)
+				won = true
+			}
 			opts.rec.RecordDrop(e.ordinal, loser)
 		}
 		if opts.fillGaps && len(e.members) > 1 {
@@ -151,9 +158,11 @@ func fillBucketGaps(members []dedupBucketMember, gap model.Time, rec *querystats
 
 	threshold := promhttputil.GapThreshold(gap, base, firstOrNil(fillers))
 	merged, fill := promhttputil.PriorityMergeSampleStream(base, fillers, threshold)
-	for i, n := range fill.Filled {
-		if n > 0 {
-			rec.RecordFilled(members[i+1].ordinal, n)
+	if rec != nil {
+		for i, n := range fill.Filled {
+			if n > 0 && members[i+1].ordinal != members[0].ordinal {
+				rec.RecordFilled(members[i+1].ordinal, n)
+			}
 		}
 	}
 	return sampleStreamToSeries(merged, members[0].series.Labels())
