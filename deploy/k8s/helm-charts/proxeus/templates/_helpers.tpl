@@ -212,6 +212,12 @@ already sets them, so a user override replaces them instead of duplicating.
 {{- if not (hasKey $extraArgs "http.shutdown-timeout") }}
 - "--http.shutdown-timeout={{ .Values.shutdownTimeout }}"
 {{- end }}
+{{- if not (hasKey $extraArgs "query.max-concurrency") }}
+- "--query.max-concurrency={{ .Values.query.maxConcurrency }}"
+{{- end }}
+{{- if not (hasKey $extraArgs "query.max-backend-samples") }}
+- "--query.max-backend-samples={{ .Values.query.maxBackendSamples | int64 }}"
+{{- end }}
 {{- if .Values.webLifecycle }}
 - "--web.enable-lifecycle"
 {{- end }}
