@@ -13,8 +13,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/sirupsen/logrus"
 
+	"github.com/pvlltvk/proxeus/pkg/promhttputil"
 	"github.com/pvlltvk/proxeus/pkg/servergroup"
 )
 
@@ -33,12 +36,16 @@ type cardinalityQuery struct {
 
 // cardinalityBackend is one server_group as the cardinality fan-out sees it.
 // BaseURLs are its targets' scheme://host{path_prefix}, which are replicas, so
-// the first one that answers is enough.
+// the first one that answers is enough. Params, ExtraFilters and
+// InjectMatchers are how the group is scoped on the query path.
 type cardinalityBackend struct {
-	Name        string
-	BackendType servergroup.BackendType
-	Client      *http.Client
-	BaseURLs    []string
+	Name           string
+	BackendType    servergroup.BackendType
+	Client         *http.Client
+	BaseURLs       []string
+	Params         url.Values
+	ExtraFilters   []string
+	InjectMatchers []*labels.Matcher
 }
 
 // CardinalityStat is one row of a top-N list: a metric name, label name or
@@ -69,9 +76,12 @@ type CardinalityGroup struct {
 	Error  string `json:"error,omitempty"`
 	// NotApplied lists the requested filters this backend type doesn't
 	// support, so they were not sent.
-	NotApplied []string             `json:"notApplied,omitempty"`
-	Partial    bool                 `json:"partial,omitempty"`
-	Coverage   *CardinalityCoverage `json:"coverage,omitempty"`
+	NotApplied []string `json:"notApplied,omitempty"`
+	// Unscoped lists how the group is narrowed on the query path but not
+	// here, so its numbers cover the whole backend.
+	Unscoped []string             `json:"unscoped,omitempty"`
+	Partial  bool                 `json:"partial,omitempty"`
+	Coverage *CardinalityCoverage `json:"coverage,omitempty"`
 
 	TotalSeries                  uint64            `json:"totalSeries"`
 	TotalLabelValuePairs         uint64            `json:"totalLabelValuePairs"`
@@ -125,8 +135,15 @@ func groupCardinality(ctx context.Context, b cardinalityBackend, q cardinalityQu
 	if g.BackendType == "" {
 		g.BackendType = BackendUnknown
 	}
-	params, notApplied := tsdbStatusParams(b.BackendType, q)
+	params, notApplied, err := tsdbStatusParams(b, q)
+	if err != nil {
+		g.Error = err.Error()
+		return g
+	}
 	g.NotApplied = notApplied
+	if len(b.InjectMatchers) > 0 && b.BackendType != servergroup.BackendVictoriaMetrics {
+		g.Unscoped = []string{"inject_matchers"}
+	}
 
 	if len(b.BaseURLs) == 0 {
 		g.Error = "no targets"
@@ -148,16 +165,20 @@ func groupCardinality(ctx context.Context, b cardinalityBackend, q cardinalityQu
 	return g
 }
 
-// tsdbStatusParams builds the query for one backend type. Prometheus and
-// Thanos take limit; VictoriaMetrics takes topN plus the filters. Thanos
-// answers all zeros to any match[], so filters go to VictoriaMetrics only and
-// the rest are reported back instead of silently dropped. A group that
-// declares no backend_type gets both limit and topN.
-func tsdbStatusParams(bt servergroup.BackendType, q cardinalityQuery) (url.Values, []string) {
+// tsdbStatusParams builds the query for one backend. Prometheus and Thanos
+// take limit; VictoriaMetrics takes topN plus the filters. Thanos answers all
+// zeros to any match[], so filters go to VictoriaMetrics only and the rest are
+// reported back instead of silently dropped. A group that declares no
+// backend_type gets both limit and topN. The group's own params go to every
+// backend, as on the query path.
+func tsdbStatusParams(b cardinalityBackend, q cardinalityQuery) (url.Values, []string, error) {
 	n := strconv.Itoa(q.TopN)
 	v := url.Values{}
-	vm := bt == servergroup.BackendVictoriaMetrics
-	switch bt {
+	for k, vals := range b.Params {
+		v[k] = vals
+	}
+	vm := b.BackendType == servergroup.BackendVictoriaMetrics
+	switch b.BackendType {
 	case servergroup.BackendVictoriaMetrics:
 		v.Set("topN", n)
 	case "", BackendUnknown:
@@ -180,7 +201,51 @@ func tsdbStatusParams(bt servergroup.BackendType, q cardinalityQuery) (url.Value
 	filter("match[]", len(q.Match) > 0, func() { v["match[]"] = q.Match })
 	filter("focusLabel", q.FocusLabel != "", func() { v.Set("focusLabel", q.FocusLabel) })
 	filter("date", q.Date != "", func() { v.Set("date", q.Date) })
-	return v, notApplied
+
+	if vm && (len(b.ExtraFilters) > 0 || len(b.InjectMatchers) > 0) {
+		match, err := scopeMatch(q.Match, b.ExtraFilters, b.InjectMatchers)
+		if err != nil {
+			return nil, nil, err
+		}
+		v["match[]"] = match
+	}
+	return v, notApplied, nil
+}
+
+// scopeMatch narrows the user's selectors to the group: every user selector
+// (or none) is ANDed with every extra_filters entry (or none), the way
+// VictoriaMetrics ORs the filters, and with the inject_matchers, which the
+// query path ANDs into every selector. Selectors are OR'ed in match[], so the
+// result is the intersection of the group's scope with the request.
+func scopeMatch(user, extraFilters []string, inject []*labels.Matcher) ([]string, error) {
+	if len(user) == 0 {
+		user = []string{""}
+	}
+	if len(extraFilters) == 0 {
+		extraFilters = []string{""}
+	}
+	var out []string
+	for _, u := range user {
+		for _, f := range extraFilters {
+			var ms []*labels.Matcher
+			for _, sel := range []string{u, f} {
+				if sel == "" {
+					continue
+				}
+				parsed, err := parser.ParseMetricSelector(sel)
+				if err != nil {
+					return nil, fmt.Errorf("parsing selector %q: %w", sel, err)
+				}
+				ms = append(ms, parsed...)
+			}
+			sel, err := promhttputil.MatcherToString(append(ms, inject...))
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, sel)
+		}
+	}
+	return out, nil
 }
 
 func fetchTSDBStatus(ctx context.Context, client *http.Client, base string, params url.Values) (*tsdbStatusResponse, error) {
@@ -273,13 +338,17 @@ func (p *Prober) cardinalityBackends() []cardinalityBackend {
 			Name:        sgCfg.Name,
 			BackendType: sgCfg.BackendType,
 			Client:      &http.Client{Timeout: cardinalityTimeout},
+			Params:      sgCfg.DownstreamParams(),
+		}
+		// Validated when the config loaded.
+		b.InjectMatchers, _ = sgCfg.GetInjectMatchers()
+		if sgCfg.VictoriaMetrics != nil {
+			b.ExtraFilters = sgCfg.VictoriaMetrics.ExtraFilters
 		}
 		if sg != nil {
 			b.Client = sg.HTTPClient(cardinalityTimeout)
 			if st := sg.State(); st != nil {
-				for _, target := range st.Targets {
-					b.BaseURLs = append(b.BaseURLs, backendBaseURL(sgCfg, target))
-				}
+				b.BaseURLs = st.BaseURLs
 			}
 		}
 		backends = append(backends, b)

@@ -207,7 +207,8 @@ proxeus:
       # escape hatch for anything the dialect blocks above don't model
       # (see https://github.com/jacksontj/promxy/issues/202).
       # Applied after the params derived from the dialect blocks, so an entry here
-      # wins on key conflict. Values must be strings.
+      # wins on key conflict. Values must be strings and are redacted in
+      # /api/v1/status/config, like http_headers values.
       # query_params:
       #   nocache: "1"
 
