@@ -151,13 +151,24 @@
     return text.length > max ? text.slice(0, max - 1) + '…' : text;
   }
 
-  function dedupText(g, labelByName) {
+  function requestLabel(r, labelByName, labelByOrdinal) {
+    if (typeof r.ordinal === 'number' && labelByOrdinal[r.ordinal]) return labelByOrdinal[r.ordinal];
+    return labelByName[r.group] || r.group;
+  }
+
+  function dedupWinners(g, labelByOrdinal) {
+    return ((g.dedup && g.dedup.droppedTo) || []).map(function(t) {
+      return { label: labelByOrdinal[t.ordinal] || t.name, series: t.series };
+    });
+  }
+
+  function dedupText(g, winners) {
     var d = g.dedup;
     if (!d) return '';
     var parts = [];
     if (d.seriesWon) parts.push('won ' + fmtNum(d.seriesWon));
     if (d.seriesDropped) {
-      var to = (d.droppedTo || []).map(function(t) { return labelByName[t.name] || t.name; });
+      var to = winners.map(function(w) { return w.label; });
       var shown = to.slice(0, 2).join(', ') + (to.length > 2 ? '…' : '');
       parts.push('dropped ' + fmtNum(d.seriesDropped) + (shown ? ' (to ' + shown + ')' : ''));
     }
@@ -165,7 +176,7 @@
     return parts.join(' · ');
   }
 
-  function buildPlan(plan, truncated, requests, labelByName) {
+  function buildPlan(plan, truncated, requests, labelByName, labelByOrdinal, requestsTruncated) {
     var open = isPlanOpen();
     var section = el('div', 'margin-top:4px;');
     section.setAttribute(PLAN_ATTR, open ? 'open' : 'closed');
@@ -186,7 +197,7 @@
     requests.forEach(function(r) {
       if (typeof r.decision === 'number' && r.decision >= 0 && r.decision < plan.length) {
         counts[r.decision]++;
-        groupsBy[r.decision][labelByName[r.group] || r.group] = true;
+        groupsBy[r.decision][requestLabel(r, labelByName, labelByOrdinal)] = true;
       }
     });
 
@@ -205,7 +216,7 @@
         row.appendChild(el('span', MUTED, 'local' + (d.reason ? ': ' + d.reason : '')));
       }
       var names = Object.keys(groupsBy[i]);
-      row.appendChild(el('span', MUTED, '→ ' + fmtNum(counts[i]) + (counts[i] === 1 ? ' request' : ' requests') + (names.length ? ' (' + names.join(', ') + ')' : '')));
+      row.appendChild(el('span', MUTED, '→ ' + fmtNum(counts[i]) + (requestsTruncated > 0 ? ' listed requests' : counts[i] === 1 ? ' request' : ' requests') + (names.length ? ' (' + names.join(', ') + ')' : '')));
       list.appendChild(row);
     });
     section.appendChild(list);
@@ -230,8 +241,15 @@
     var planTruncated = Number(b.planTruncated || 0);
     var trace = Array.isArray(b.plan) || requests.some(function(r) { return 'decision' in r; });
 
+    var nameCount = {};
+    groups.forEach(function(g) { nameCount[g.name] = (nameCount[g.name] || 0) + 1; });
     var labelByName = {};
-    groups.forEach(function(g) { labelByName[g.name] = groupLabel(g); });
+    var labelByOrdinal = {};
+    groups.forEach(function(g) {
+      var dup = nameCount[g.name] > 1;
+      labelByOrdinal[g.ordinal] = groupLabel(g) + (dup ? '#' + g.ordinal : '');
+      if (!dup) labelByName[g.name] = groupLabel(g);
+    });
 
     var block = el('div', 'font-size:var(--mantine-font-size-xs);margin:2px 0 6px;align-self:stretch;width:100%;');
     block.setAttribute(BLOCK_ATTR, String(idOf(b)));
@@ -241,13 +259,17 @@
     summary.setAttribute('aria-expanded', open ? 'true' : 'false');
     summary.appendChild(el('span', 'font-weight:600;', (open ? '▾ ' : '▸ ') + 'Backends'));
     groups.forEach(function(g) {
-      var s = el('span', '', groupLabel(g) + ': ' + fmtNum(g.requests) + ' req · ' + fmtNum(g.series) +
+      var s = el('span', '', labelByOrdinal[g.ordinal] + ': ' + fmtNum(g.requests) + ' req · ' + fmtNum(g.series) +
         ' series · ' + fmtNum(g.samples) + ' samples · ' + fmtDur(g.duration));
       s.setAttribute('data-proxeus-group', g.name);
       if (g.errors) s.appendChild(el('span', ERR, ' · ' + fmtNum(g.errors) + ' failed'));
-      var dd = dedupText(g, labelByName);
+      var winners = dedupWinners(g, labelByOrdinal);
+      var dd = dedupText(g, winners);
       if (dd) {
         var ds = el('span', '', ' · ' + dd);
+        if (winners.length) {
+          ds.title = winners.map(function(w) { return w.label + ': ' + fmtNum(w.series) + ' series'; }).join('\n');
+        }
         ds.setAttribute('data-dedup', g.name);
         s.appendChild(ds);
       }
@@ -261,7 +283,7 @@
 
     if (open) {
       if (plan.length || planTruncated > 0) {
-        block.appendChild(buildPlan(plan, planTruncated, requests, labelByName));
+        block.appendChild(buildPlan(plan, planTruncated, requests, labelByName, labelByOrdinal, Number(b.requestsTruncated || 0)));
         var unioned = groups.length > 1 && plan.some(function(d) { return d.kind === 'aggregate' && d.result === 'pushed'; });
         if (unioned) block.appendChild(el('div', MUTED + 'margin-top:2px;', 'aggregation partials unioned, not deduped'));
       }
@@ -279,7 +301,7 @@
       var tbody = el('tbody');
       requests.forEach(function(r) {
         var tr = el('tr');
-        tr.appendChild(el('td', CELL, labelByName[r.group] || r.group));
+        tr.appendChild(el('td', CELL, requestLabel(r, labelByName, labelByOrdinal)));
         tr.appendChild(el('td', CELL, (r.path || '-') + ' / ' + r.op));
         tr.appendChild(el('td', CELL + 'font-family:var(--mantine-font-family-monospace);white-space:normal;word-break:break-all;', r.query));
         var range = r.start === r.end ? 'instant' : fmtSpan(r.end - r.start);
