@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -441,5 +442,220 @@ func TestContext_PathRoundTrip(t *testing.T) {
 	}
 	if got := PathFromContext(WithPath(ctx, PathPushdown)); got != PathPushdown {
 		t.Errorf("overridden path = %q, want %q", got, PathPushdown)
+	}
+}
+
+func TestPlan_FollowsBeginOrder_WhenFinishedOutOfOrder(t *testing.T) {
+	r := NewRecorder(testGroups())
+	var ds []*Decision
+	for i := 0; i < 5; i++ {
+		q := fmt.Sprintf("q%d", i)
+		ds = append(ds, r.BeginDecision("pushdown", func() string { return q }, i))
+	}
+	for _, i := range []int{3, 0, 4, 2, 1} {
+		ds[i].Finish("res", fmt.Sprintf("why%d", i))
+	}
+	s := r.Stats()
+	if len(s.Plan) != 5 {
+		t.Fatalf("got %d plan entries, want 5", len(s.Plan))
+	}
+	for i, d := range s.Plan {
+		want := DecisionStats{Kind: "pushdown", Query: fmt.Sprintf("q%d", i), Result: "res", Reason: fmt.Sprintf("why%d", i), Depth: i}
+		if d != want {
+			t.Errorf("plan[%d] = %+v, want %+v", i, d, want)
+		}
+	}
+}
+
+func TestPlan_CappedAtMax_WhenMoreDecisionsFinished(t *testing.T) {
+	const total = 150
+	r := NewRecorder(testGroups())
+	calls := 0
+	for i := 0; i < total; i++ {
+		d := r.BeginDecision("k", func() string { calls++; return "q" }, 0)
+		d.Finish("res", "why")
+	}
+	s := r.Stats()
+	if len(s.Plan) != MaxDecisions {
+		t.Errorf("got %d plan entries, want %d", len(s.Plan), MaxDecisions)
+	}
+	if s.PlanTruncated != total-MaxDecisions {
+		t.Errorf("PlanTruncated = %d, want %d", s.PlanTruncated, total-MaxDecisions)
+	}
+	if calls != MaxDecisions {
+		t.Errorf("query() called %d times, want %d", calls, MaxDecisions)
+	}
+}
+
+func TestPlan_DiscardTakesNoSlot_AndRequestsRenderNull(t *testing.T) {
+	r := NewRecorder(testGroups())
+	d0 := r.BeginDecision("k", func() string { return "dropped" }, 0)
+	d1 := r.BeginDecision("k", func() string { return "first" }, 0)
+	d2 := r.BeginDecision("k", func() string { return "second" }, 1)
+
+	rq := func(d *Decision, q string) {
+		rr := req(0, q)
+		rr.Decision = d
+		r.Begin(rr).Finish(1, 1, nil)
+	}
+	rq(d0, "on-discarded")
+	rq(d1, "on-first")
+	rq(d2, "on-second")
+	rq(nil, "none")
+
+	d0.Discard()
+	d1.Finish("res", "why")
+	d2.Finish("res", "why")
+
+	s := r.Stats()
+	if len(s.Plan) != 2 || s.Plan[0].Query != "first" || s.Plan[1].Query != "second" {
+		t.Fatalf("plan = %+v, want [first second]", s.Plan)
+	}
+	if s.PlanTruncated != 0 {
+		t.Errorf("PlanTruncated = %d, want 0", s.PlanTruncated)
+	}
+
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Requests []map[string]any `json:"requests"`
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"on-discarded": nil, "on-first": float64(0), "on-second": float64(1), "none": nil}
+	if len(out.Requests) != len(want) {
+		t.Fatalf("got %d requests, want %d", len(out.Requests), len(want))
+	}
+	for _, rm := range out.Requests {
+		v, present := rm["decision"]
+		if !present {
+			t.Errorf("request %v: decision key missing, want explicit null or index", rm["query"])
+			continue
+		}
+		if w := want[rm["query"].(string)]; v != w {
+			t.Errorf("request %v: decision = %v, want %v", rm["query"], v, w)
+		}
+	}
+	if !strings.Contains(string(b), `"decision":null`) {
+		t.Errorf(`JSON lacks literal "decision":null: %s`, b)
+	}
+}
+
+func TestDecision_NilSafe(t *testing.T) {
+	var r *Recorder
+	d := r.BeginDecision("k", func() string { return "q" }, 3)
+	if d != nil {
+		t.Fatalf("nil recorder returned non-nil decision")
+	}
+	d.Finish("a", "b")
+	d.Discard()
+	if got := d.Depth(); got != -1 {
+		t.Errorf("nil Depth() = %d, want -1", got)
+	}
+	r.RecordWin(0)
+	r.RecordDrop(0, 1)
+	r.RecordFilled(1, 2)
+	if got := DecisionFromContext(context.Background()); got != nil {
+		t.Errorf("DecisionFromContext(empty) = %v, want nil", got)
+	}
+}
+
+func TestDecision_DepthAndContext(t *testing.T) {
+	r := NewRecorder(testGroups())
+	d := r.BeginDecision("k", func() string { return "q" }, 4)
+	if d == nil {
+		t.Fatal("BeginDecision returned nil for non-nil recorder")
+	}
+	if got := d.Depth(); got != 4 {
+		t.Errorf("Depth() = %d, want 4", got)
+	}
+	if got := DecisionFromContext(WithDecision(context.Background(), d)); got != d {
+		t.Errorf("DecisionFromContext = %v, want %v", got, d)
+	}
+}
+
+func TestDedup_OneWinnerTwoLosers(t *testing.T) {
+	r := NewRecorder([]Group{{Name: "g0", Ordinal: 0}, {Name: "g1", Ordinal: 1}, {Name: "g2", Ordinal: 2}})
+	r.RecordWin(0)
+	r.RecordDrop(0, 1)
+	r.RecordDrop(0, 2)
+	r.RecordFilled(2, 5)
+	s := r.Stats()
+
+	g0, g1, g2 := groupByName(t, s, "g0"), groupByName(t, s, "g1"), groupByName(t, s, "g2")
+	if g0.Dedup.SeriesWon != 1 || g0.Dedup.SeriesDropped != 0 || len(g0.Dedup.DroppedTo) != 0 {
+		t.Errorf("g0 dedup = %+v, want won=1 dropped=0", g0.Dedup)
+	}
+	wantTo := []DroppedTo{{Ordinal: 0, Name: "g0", Series: 1}}
+	for _, g := range []GroupStats{g1, g2} {
+		if g.Dedup.SeriesDropped != 1 || g.Dedup.SeriesWon != 0 {
+			t.Errorf("%s dedup = %+v, want dropped=1 won=0", g.Name, g.Dedup)
+		}
+		if !reflect.DeepEqual(g.Dedup.DroppedTo, wantTo) {
+			t.Errorf("%s droppedTo = %+v, want %+v", g.Name, g.Dedup.DroppedTo, wantTo)
+		}
+	}
+	if g2.Dedup.SamplesFilled != 5 || g1.Dedup.SamplesFilled != 0 || g0.Dedup.SamplesFilled != 0 {
+		t.Errorf("samplesFilled = %d/%d/%d, want 0/0/5", g0.Dedup.SamplesFilled, g1.Dedup.SamplesFilled, g2.Dedup.SamplesFilled)
+	}
+}
+
+func TestDedup_KeyedByOrdinal_WhenGroupsShareName(t *testing.T) {
+	r := NewRecorder([]Group{{Name: "same", Ordinal: 0}, {Name: "same", Ordinal: 1}, {Name: "other", Ordinal: 2}})
+	r.RecordWin(0)
+	r.RecordDrop(0, 2)
+	r.RecordWin(1)
+	r.RecordWin(1)
+	r.RecordFilled(1, 3)
+	s := r.Stats()
+
+	if g := s.Groups[0].Dedup; g.SeriesWon != 1 || g.SamplesFilled != 0 {
+		t.Errorf("ordinal 0 dedup = %+v, want won=1 filled=0", g)
+	}
+	if g := s.Groups[1].Dedup; g.SeriesWon != 2 || g.SamplesFilled != 3 {
+		t.Errorf("ordinal 1 dedup = %+v, want won=2 filled=3", g)
+	}
+	want := []DroppedTo{{Ordinal: 0, Name: "same", Series: 1}}
+	if got := s.Groups[2].Dedup.DroppedTo; !reflect.DeepEqual(got, want) {
+		t.Errorf("ordinal 2 droppedTo = %+v, want %+v", got, want)
+	}
+}
+
+func TestDedup_AndPlan_AreConsistent_UnderConcurrency(t *testing.T) {
+	const workers, per = 20, 10
+	r := NewRecorder([]Group{{Name: "g0", Ordinal: 0}, {Name: "g1", Ordinal: 1}})
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < per; i++ {
+				d := r.BeginDecision("k", func() string { return "q" }, 0)
+				d.Finish("res", "why")
+				r.RecordWin(0)
+				r.RecordDrop(0, 1)
+				r.RecordFilled(1, 2)
+			}
+		}()
+	}
+	wg.Wait()
+
+	const total = workers * per
+	s := r.Stats()
+	if len(s.Plan) != MaxDecisions || s.PlanTruncated != total-MaxDecisions {
+		t.Errorf("plan = %d kept, %d truncated; want %d, %d", len(s.Plan), s.PlanTruncated, MaxDecisions, total-MaxDecisions)
+	}
+	if got := s.Groups[0].Dedup.SeriesWon; got != total {
+		t.Errorf("g0 seriesWon = %d, want %d", got, total)
+	}
+	g1 := s.Groups[1].Dedup
+	if g1.SeriesDropped != total || g1.SamplesFilled != 2*total {
+		t.Errorf("g1 dedup = %+v, want dropped=%d filled=%d", g1, total, 2*total)
+	}
+	if len(g1.DroppedTo) != 1 || g1.DroppedTo[0].Series != total {
+		t.Errorf("g1 droppedTo = %+v, want one entry with series=%d", g1.DroppedTo, total)
 	}
 }

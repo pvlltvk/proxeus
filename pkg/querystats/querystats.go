@@ -51,6 +51,8 @@ type Request struct {
 	Start, End time.Time
 	// Step is the query_range resolution; zero otherwise.
 	Step time.Duration
+	// Decision is the planning decision this request belongs to, or nil.
+	Decision *Decision
 }
 
 // Recorder collects the requests of one query. It is safe for concurrent use.
@@ -61,6 +63,17 @@ type Recorder struct {
 	begun     int
 	requests  []*RequestStats // indexed by begin order, only the first MaxRequests
 	truncated int
+
+	decisionsBegun int
+	plan           []storedDecision // finished decisions in finish order, at most MaxDecisions
+	planTruncated  int
+	requestDecs    []*Decision           // parallel to requests
+	droppedTo      map[int]map[int]int64 // loser ordinal -> winner ordinal -> series
+}
+
+type storedDecision struct {
+	DecisionStats
+	seq int
 }
 
 // NewRecorder returns a Recorder whose output lists groups, in ordinal order,
@@ -110,13 +123,40 @@ func (r *Recorder) Stats() Stats {
 		Groups:            make([]GroupStats, len(r.groups)),
 		Requests:          make([]RequestStats, 0, len(r.requests)),
 		RequestsTruncated: r.truncated,
+		Plan:              make([]DecisionStats, len(r.plan)),
+		PlanTruncated:     r.planTruncated,
 	}
 	copy(s.Groups, r.groups)
 	sort.SliceStable(s.Groups, func(i, j int) bool { return s.Groups[i].Ordinal < s.Groups[j].Ordinal })
-	for _, rs := range r.requests {
-		if rs != nil {
-			s.Requests = append(s.Requests, *rs)
+	for i := range s.Groups {
+		g := &s.Groups[i]
+		g.Dedup.DroppedTo = []DroppedTo{}
+		for w, n := range r.droppedTo[g.Ordinal] {
+			g.Dedup.DroppedTo = append(g.Dedup.DroppedTo, DroppedTo{Ordinal: w, Name: r.groups[r.group(w)].Name, Series: n})
 		}
+		sort.Slice(g.Dedup.DroppedTo, func(a, b int) bool { return g.Dedup.DroppedTo[a].Ordinal < g.Dedup.DroppedTo[b].Ordinal })
+	}
+
+	// Decisions finish in any order; the output follows begin order.
+	order := make([]storedDecision, len(r.plan))
+	copy(order, r.plan)
+	sort.Slice(order, func(i, j int) bool { return order[i].seq < order[j].seq })
+	index := make(map[int]int, len(order))
+	for i, d := range order {
+		s.Plan[i] = d.DecisionStats
+		index[d.seq] = i
+	}
+
+	for seq, rs := range r.requests {
+		if rs == nil {
+			continue
+		}
+		out := *rs
+		if d := r.requestDecs[seq]; d != nil && d.state == decisionStored {
+			i := index[d.seq]
+			out.Decision = &i
+		}
+		s.Requests = append(s.Requests, out)
 	}
 	return s
 }
@@ -176,6 +216,10 @@ func (e *Entry) finish(series, samples int64, err error) {
 		r.requests = append(r.requests, make([]*RequestStats, e.seq+1-len(r.requests))...)
 	}
 	r.requests[e.seq] = rs
+	if len(r.requestDecs) <= e.seq {
+		r.requestDecs = append(r.requestDecs, make([]*Decision, e.seq+1-len(r.requestDecs))...)
+	}
+	r.requestDecs[e.seq] = e.req.Decision
 }
 
 func unixSeconds(t time.Time) float64 {
@@ -184,9 +228,35 @@ func unixSeconds(t time.Time) float64 {
 
 // Stats is the `backends` section of the API stats.
 type Stats struct {
-	Groups            []GroupStats   `json:"groups"`
-	Requests          []RequestStats `json:"requests"`
-	RequestsTruncated int            `json:"requestsTruncated"`
+	Groups            []GroupStats    `json:"groups"`
+	Requests          []RequestStats  `json:"requests"`
+	RequestsTruncated int             `json:"requestsTruncated"`
+	Plan              []DecisionStats `json:"plan"`
+	PlanTruncated     int             `json:"planTruncated"`
+}
+
+// DecisionStats is one planning decision.
+type DecisionStats struct {
+	Kind   string `json:"kind"`
+	Query  string `json:"query"`
+	Result string `json:"result"`
+	Reason string `json:"reason"`
+	Depth  int    `json:"depth"`
+}
+
+// DedupStats is a group's part in cross-group deduplication.
+type DedupStats struct {
+	SeriesWon     int64       `json:"seriesWon"`
+	SeriesDropped int64       `json:"seriesDropped"`
+	SamplesFilled int64       `json:"samplesFilled"`
+	DroppedTo     []DroppedTo `json:"droppedTo"`
+}
+
+// DroppedTo counts series a group lost to the group with Ordinal.
+type DroppedTo struct {
+	Ordinal int    `json:"ordinal"`
+	Name    string `json:"name"`
+	Series  int64  `json:"series"`
 }
 
 // GroupStats sums one group's requests. Duration is the sum of their
@@ -200,6 +270,7 @@ type GroupStats struct {
 	Series   int64             `json:"series"`
 	Samples  int64             `json:"samples"`
 	Duration float64           `json:"duration"`
+	Dedup    DedupStats        `json:"dedup"`
 }
 
 // RequestStats is one request. Start and End are Unix seconds, Step and
@@ -217,6 +288,7 @@ type RequestStats struct {
 	Samples  int64   `json:"samples"`
 	Status   string  `json:"status"`
 	Error    string  `json:"error,omitempty"`
+	Decision *int    `json:"decision"`
 }
 
 type recorderKey struct{}
@@ -243,4 +315,134 @@ func WithPath(ctx context.Context, path string) context.Context {
 func PathFromContext(ctx context.Context) string {
 	p, _ := ctx.Value(pathKey{}).(string)
 	return p
+}
+
+// MaxDecisions is how many plan decisions a Recorder keeps. Only finished
+// decisions count towards it.
+const MaxDecisions = 100
+
+// Decision is one planning decision, numbered when it begins.
+type Decision struct {
+	r     *Recorder
+	seq   int
+	kind  string
+	query func() string
+	depth int
+	state decisionState
+}
+
+type decisionState int
+
+const (
+	decisionOpen decisionState = iota
+	decisionStored
+	decisionDropped // discarded, or finished past MaxDecisions
+)
+
+// BeginDecision starts a decision. The query function is called at most once,
+// and only if the decision is kept. It returns nil on a nil Recorder.
+func (r *Recorder) BeginDecision(kind string, query func() string, depth int) *Decision {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d := &Decision{r: r, seq: r.decisionsBegun, kind: kind, query: query, depth: depth}
+	r.decisionsBegun++
+	return d
+}
+
+// Finish records the outcome of d, unless MaxDecisions are already stored, in
+// which case it only counts towards PlanTruncated.
+func (d *Decision) Finish(result, reason string) {
+	if d == nil {
+		return
+	}
+	r := d.r
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d.state != decisionOpen {
+		return
+	}
+	if len(r.plan) >= MaxDecisions {
+		d.state = decisionDropped
+		r.planTruncated++
+		return
+	}
+	d.state = decisionStored
+	r.plan = append(r.plan, storedDecision{seq: d.seq, DecisionStats: DecisionStats{
+		Kind: d.kind, Query: d.query(), Result: result, Reason: reason, Depth: d.depth,
+	}})
+}
+
+// Discard drops d without using a slot in the plan.
+func (d *Decision) Discard() {
+	if d == nil {
+		return
+	}
+	d.r.mu.Lock()
+	defer d.r.mu.Unlock()
+	if d.state == decisionOpen {
+		d.state = decisionDropped
+	}
+}
+
+// Depth returns the depth d was begun with, or -1 for a nil Decision.
+func (d *Decision) Depth() int {
+	if d == nil {
+		return -1
+	}
+	return d.depth
+}
+
+type decisionKey struct{}
+
+// WithDecision returns ctx carrying d.
+func WithDecision(ctx context.Context, d *Decision) context.Context {
+	return context.WithValue(ctx, decisionKey{}, d)
+}
+
+// DecisionFromContext returns the Decision in ctx, or nil.
+func DecisionFromContext(ctx context.Context) *Decision {
+	d, _ := ctx.Value(decisionKey{}).(*Decision)
+	return d
+}
+
+// RecordWin counts one series the group with winnerOrdinal won against others.
+func (r *Recorder) RecordWin(winnerOrdinal int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.groups[r.group(winnerOrdinal)].Dedup.SeriesWon++
+}
+
+// RecordDrop counts one series the group with loserOrdinal lost to the group
+// with winnerOrdinal.
+func (r *Recorder) RecordDrop(winnerOrdinal, loserOrdinal int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.groups[r.group(loserOrdinal)].Dedup.SeriesDropped++
+	if r.droppedTo == nil {
+		r.droppedTo = map[int]map[int]int64{}
+	}
+	if r.droppedTo[loserOrdinal] == nil {
+		r.droppedTo[loserOrdinal] = map[int]int64{}
+	}
+	r.droppedTo[loserOrdinal][winnerOrdinal]++
+}
+
+// RecordFilled counts n samples the group with fillerOrdinal supplied into
+// another group's winning series.
+func (r *Recorder) RecordFilled(fillerOrdinal int, n int) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.groups[r.group(fillerOrdinal)].Dedup.SamplesFilled += int64(n)
 }
