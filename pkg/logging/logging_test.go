@@ -90,7 +90,7 @@ func TestApacheLogRecordUser(t *testing.T) {
 			}
 
 			var js bytes.Buffer
-			record.LogJson(&js)
+			record.LogJSON(&js)
 			if !strings.Contains(js.String(), test.json) {
 				t.Errorf("json log line = %q, want it to contain %q", js.String(), test.json)
 			}

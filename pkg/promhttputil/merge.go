@@ -15,7 +15,7 @@ import (
 
 // warningPrefixes are the textual prefixes prometheus uses when formatting
 // PromQL annotations through %w wrapping of the sentinel errors (see
-// util/annotations/annotations.go). The v1 HTTP/JSON API serialises
+// util/annotations/annotations.go). The v1 HTTP/JSON API serializes
 // annotations as plain strings, losing the typed wrapping; downstreams that
 // re-inflate them (us) have to detect the prefix and re-wrap with the
 // matching sentinel so callers can distinguish info-vs-warning via
@@ -104,7 +104,6 @@ func ValueAddLabelSet(a model.Value, l model.LabelSet) error {
 	}
 
 	return nil
-
 }
 
 // MergeValues merges values `a` and `b` with the given antiAffinityBuffer.
@@ -231,7 +230,7 @@ func MergeValues(antiAffinityBuffer model.Time, dynamic bool, a, b model.Value, 
 // of another lets us tolerate antiAffinityBuffer/2 on either side.
 //
 // When dynamic is true the buffer is recomputed per series from the
-// inter-sample spacing of the longer side: half the median gap, modelling
+// inter-sample spacing of the longer side: half the median gap, modeling
 // "scrape interval / 2" without forcing operators to know the interval up
 // front. antiAffinityBuffer is the floor / fallback when there are too
 // few samples to estimate (< 3 gaps). See #734.
@@ -307,7 +306,6 @@ func MergeSampleStream(antiAffinityBuffer model.Time, dynamic bool, a, b *model.
 				break
 			}
 		}
-
 	}
 
 	lastOffset := bOffset

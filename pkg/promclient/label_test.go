@@ -167,7 +167,6 @@ func (a *labelStubAPI) LabelValues(ctx context.Context, label string, matchers [
 // Query performs a query for the given time.
 func (a *labelStubAPI) Query(ctx context.Context, query string, ts time.Time) storage.SeriesSet {
 	return storage.ErrSeriesSet(fmt.Errorf("not implemented"))
-
 }
 
 // QueryRange performs a query for the given range.
@@ -178,13 +177,11 @@ func (a *labelStubAPI) QueryRange(ctx context.Context, query string, r v1.Range)
 // Series finds series by label matchers.
 func (a *labelStubAPI) Series(ctx context.Context, matches []string, startTime time.Time, endTime time.Time) ([]model.LabelSet, v1.Warnings, error) {
 	return nil, nil, fmt.Errorf("not implemented")
-
 }
 
 // GetValue loads the raw data for a given set of matchers in the time range
 func (a *labelStubAPI) GetValue(ctx context.Context, start, end time.Time, matchers []*labels.Matcher) storage.SeriesSet {
 	return storage.ErrSeriesSet(fmt.Errorf("not implemented"))
-
 }
 
 // Metadata returns metadata about metrics currently scraped by the metric name.
@@ -197,7 +194,6 @@ func (a *labelStubAPI) QueryExemplars(ctx context.Context, query string, startTi
 	return nil, fmt.Errorf("not implemented")
 }
 func TestAddLabelClient(t *testing.T) {
-
 	stub := &labelStubAPI{
 		series: []model.LabelSet{{model.MetricNameLabel: "testmetric", "a": "1"}},
 	}
@@ -286,7 +282,6 @@ func TestAddLabelClient(t *testing.T) {
 					}
 				}
 			})
-
 		})
 	}
 }

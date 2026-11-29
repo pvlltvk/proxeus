@@ -27,8 +27,8 @@ lint:
 lint-fix:
 	$(GOLANGCI_LINT) run --fix
 
-# Report only issues on code changed versus LINT_BASE_REV — the gate to run
-# after making changes, so the inherited baseline does not drown new findings.
+# Report only issues on code changed versus LINT_BASE_REV — a quick local check
+# while iterating; CI runs the full `make lint`.
 .PHONY: lint-new
 lint-new:
 	$(GOLANGCI_LINT) run --new-from-rev=$(LINT_BASE_REV)

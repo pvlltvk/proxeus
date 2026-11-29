@@ -150,7 +150,7 @@ type PromAPIRemoteRead struct {
 
 // GetValue loads the raw data for a given set of matchers in the time range
 func (p *PromAPIRemoteRead) GetValue(ctx context.Context, start, end time.Time, matchers []*labels.Matcher) storage.SeriesSet {
-	query, err := remote.ToQuery(int64(timestamp.FromTime(start)), int64(timestamp.FromTime(end)), matchers, nil)
+	query, err := remote.ToQuery(timestamp.FromTime(start), timestamp.FromTime(end), matchers, nil)
 	if err != nil {
 		return storage.ErrSeriesSet(err)
 	}
@@ -165,7 +165,7 @@ func (p *PromAPIRemoteRead) GetValue(ctx context.Context, start, end time.Time, 
 	// out is what closes the response body then.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	ss, err := p.ReadClient.Read(ctx, query, false)
+	ss, err := p.Read(ctx, query, false)
 	if err != nil {
 		return storage.ErrSeriesSet(err)
 	}

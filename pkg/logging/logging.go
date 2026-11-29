@@ -118,10 +118,10 @@ func SetUser(w http.ResponseWriter, user string) {
 	}, user)
 }
 
-func (r *ApacheLogRecord) LogJson(out io.Writer) {
+func (r *ApacheLogRecord) LogJSON(out io.Writer) {
 	data, err := json.Marshal(r)
 	if err == nil {
-		out.Write(append(data, byte(10)))
+		_, _ = out.Write(append(data, byte(10)))
 	}
 }
 
@@ -162,9 +162,9 @@ func LogToWriter(out io.Writer) LogRecordHandler {
 	}
 }
 
-func LogJsonToWriter(out io.Writer) LogRecordHandler {
+func LogJSONToWriter(out io.Writer) LogRecordHandler {
 	return func(l *ApacheLogRecord) {
-		l.LogJson(out)
+		l.LogJSON(out)
 	}
 }
 

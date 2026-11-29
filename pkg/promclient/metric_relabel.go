@@ -428,7 +428,7 @@ func RewriteLabels(cfgs []*MetricRelabelConfig, labels []string) []string {
 			case relabel.Lowercase, relabel.Uppercase:
 				// If this is a *new* labelname then we need to do something about it
 				if string(cfg.SourceLabel) != cfg.TargetLabel {
-					if label == string(cfg.TargetLabel) {
+					if label == cfg.TargetLabel {
 						label = string(cfg.SourceLabel)
 					}
 				}

@@ -93,7 +93,7 @@ func validateCrossGroupDedupIgnoreLabels(names []string) error {
 func ConfigFromFile(path string) (*Config, error) {
 	configBytes, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("error loading config: %v", err)
+		return nil, fmt.Errorf("error loading config: %w", err)
 	}
 	return ConfigFromBytes(configBytes)
 }
@@ -105,7 +105,7 @@ func ConfigFromBytes(configBytes []byte) (*Config, error) {
 		ProxeusConfig: DefaultProxeusConfig,
 	}
 	if err := yaml.Unmarshal(configBytes, cfg); err != nil {
-		return nil, fmt.Errorf("error unmarshaling config: %v", err)
+		return nil, fmt.Errorf("error unmarshaling config: %w", err)
 	}
 
 	if err := rejectWriteSide(&cfg.PromConfig); err != nil {

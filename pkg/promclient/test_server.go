@@ -90,7 +90,7 @@ func CreateTestServer(t *testing.T, path string) (API, func(), error) {
 	).Register(apiRouter.WithPrefix("/api/v1"))
 
 	srv := &http.Server{Handler: apiRouter}
-	go srv.Serve(ln) // TODO: cancel/stop ability
+	go func() { _ = srv.Serve(ln) }() // TODO: cancel/stop ability
 	closeFunc := func() {
 		st.Close()
 		srv.Close()

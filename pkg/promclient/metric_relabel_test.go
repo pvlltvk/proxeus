@@ -160,11 +160,11 @@ func matchersEqual(a, b []*labels.Matcher) bool {
 
 // This is an "integration" test
 func TestMetricRelabel(t *testing.T) {
-	client, close, err := CreateTestServer(t, "testdata/metric_relabel.test")
+	client, closeFn, err := CreateTestServer(t, "testdata/metric_relabel.test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer close()
+	defer closeFn()
 
 	t.Run("labeldrop", func(t *testing.T) {
 		const droplabel = "goversion" // Label to drop in this test case

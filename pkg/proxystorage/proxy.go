@@ -51,7 +51,6 @@ func (p *proxyStorageState) Ready() {
 		case <-sg.Ready:
 			continue
 		}
-
 	}
 }
 
@@ -273,7 +272,6 @@ func (p *ProxyStorage) MetadataHandler(w http.ResponseWriter, r *http.Request) {
 	if n, err := w.Write(b); err != nil {
 		logrus.WithError(err).WithField("bytesWritten", n).Error("error writing response")
 	}
-
 }
 
 // WalReplayHandler implements /api/v1/status/walreplay. Proxeus has no WAL,
@@ -460,12 +458,12 @@ func durationMilliseconds(d time.Duration) int64 {
 // dense ones. StaleNaN at the empty step timestamps tells vectorSelectorSingle
 // to bail out at that step (see promql.IsStaleNaN check in engine.go).
 //
-// startTs/endTs/interval are in milliseconds. startTs and endTs are inclusive.
+// startTS/endTS/interval are in milliseconds. startTS and endTS are inclusive.
 // If interval is <= 0 (instant query) ss is returned unchanged. Otherwise the
 // set is materialized into a fresh, re-iterable copy with the StaleNaN markers
 // added — the source cursor is consumed, and the result still flows on to
 // UnexpandedSeriesSet.
-func fillStaleNaNGaps(ss storage.SeriesSet, startTs, endTs, interval int64) storage.SeriesSet {
+func fillStaleNaNGaps(ss storage.SeriesSet, startTS, endTS, interval int64) storage.SeriesSet {
 	if interval <= 0 {
 		return ss
 	}
@@ -498,9 +496,9 @@ func fillStaleNaNGaps(ss storage.SeriesSet, startTs, endTs, interval int64) stor
 		// far larger than the actual returned data, skip the fill — the
 		// existing samples stay correct (the engine's lookback can still
 		// misbehave, but that's strictly no worse than before).
-		expected := (endTs-startTs)/interval + 1
+		expected := (endTS-startTS)/interval + 1
 		if expected > 0 && expected <= int64(len(present))+10_000 {
-			for ts := startTs; ts <= endTs; ts += interval {
+			for ts := startTS; ts <= endTS; ts += interval {
 				if _, ok := present[ts]; ok {
 					continue
 				}

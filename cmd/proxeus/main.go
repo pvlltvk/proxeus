@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -120,7 +121,7 @@ func (c *cliOpts) ToFlags() map[string]string {
 	tmp := make(map[string]string)
 	// TODO: better
 	b, _ := json.Marshal(c)
-	json.Unmarshal(b, &tmp)
+	_ = json.Unmarshal(b, &tmp)
 	return tmp
 }
 
@@ -140,7 +141,7 @@ func reloadConfig(noStepSuqueryInterval *safePromQLNoStepSubqueryInterval, notif
 
 	cfg, err := proxyconfig.ConfigFromFile(opts.ConfigFile)
 	if err != nil {
-		return fmt.Errorf("error loading cfg: %v", err)
+		return fmt.Errorf("error loading cfg: %w", err)
 	}
 
 	failed := false
@@ -410,7 +411,8 @@ func main() {
 	if _, err := parser.Parse(); err != nil {
 		// If the error was from the parser, then we can simply return
 		// as Parse() prints the error already
-		if _, ok := err.(*flags.Error); ok {
+		var flagsErr *flags.Error
+		if errors.As(err, &flagsErr) {
 			os.Exit(1)
 		}
 		logrus.Fatalf("error parsing flags: %v", err)
@@ -507,7 +509,7 @@ func main() {
 	engine := promql.NewEngine(engineOpts)
 	engine.NodeReplacer = ps.NodeReplacer
 
-	externalUrl, err := computeExternalURL(opts.ExternalURL, opts.BindAddr)
+	externalURL, err := computeExternalURL(opts.ExternalURL, opts.BindAddr)
 	if err != nil {
 		logrus.Fatalf("Unable to parse external URL %s", "tmp")
 	}
@@ -578,7 +580,7 @@ func main() {
 		Flags:       opts.ToFlags(),
 		PageTitle:   "Proxeus",
 		RoutePrefix: opts.RoutePrefix,
-		ExternalURL: externalUrl,
+		ExternalURL: externalURL,
 		Version: &web.PrometheusVersion{
 			Version:   version.Version,
 			Revision:  version.Revision,
@@ -596,7 +598,7 @@ func main() {
 
 	// Default -web.route-prefix to path of -web.external-url.
 	if webOptions.RoutePrefix == "" {
-		webOptions.RoutePrefix = externalUrl.Path
+		webOptions.RoutePrefix = externalURL.Path
 	}
 	// RoutePrefix must always be at least '/'.
 	webOptions.RoutePrefix = "/" + strings.Trim(webOptions.RoutePrefix, "/")
@@ -819,19 +821,25 @@ func main() {
 					time.Sleep(opts.ShutdownDelay)
 				}
 				logrus.Infof("proxeus exiting with timeout: %v", opts.ShutdownTimeout)
-				defer cancel()
-				if opts.ShutdownTimeout > 0 {
-					ctx, cancel = context.WithTimeout(ctx, opts.ShutdownTimeout)
-					defer cancel()
+				if err := shutdownServer(ctx, srv, opts.ShutdownTimeout); err != nil {
+					logrus.Errorf("Error shutting down server: %v", err)
 				}
-				srv.Shutdown(ctx)
+				cancel()
 				return
 			default:
 				logrus.Errorf("Uncaught signal: %v", sig)
 			}
-
 		}
 	}
+}
+
+func shutdownServer(ctx context.Context, srv *http.Server, timeout time.Duration) error {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	return srv.Shutdown(ctx)
 }
 
 func startsOrEndsWithQuote(s string) bool {

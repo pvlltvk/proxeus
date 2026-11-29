@@ -90,11 +90,11 @@ func NewServerGroup() (*ServerGroup, error) {
 		return nil, fmt.Errorf("failed to create discovery manager")
 	}
 	// Background the updating
-	go sg.targetManager.Run()
+	// Run only returns its context's error, once the group is canceled.
+	go func() { _ = sg.targetManager.Run() }()
 	go sg.Sync()
 
 	return sg, nil
-
 }
 
 // ServerGroupState encapsulates the state of a serverGroup from service discovery
@@ -305,7 +305,6 @@ func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgrou
 	for _, targetGroupList := range targetGroupMap {
 		for _, targetGroup := range targetGroupList {
 			for _, target := range targetGroup.Targets {
-
 				lbls := make([]labels.Label, 0, len(target)+len(targetGroup.Labels)+2)
 
 				for ln, lv := range target {
@@ -318,8 +317,8 @@ func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgrou
 					}
 				}
 
-				lbls = append(lbls, labels.Label{Name: model.SchemeLabel, Value: string(s.Cfg.Scheme)})
-				lbls = append(lbls, labels.Label{Name: PathPrefixLabel, Value: string(s.Cfg.PathPrefix)})
+				lbls = append(lbls, labels.Label{Name: model.SchemeLabel, Value: s.Cfg.Scheme})
+				lbls = append(lbls, labels.Label{Name: PathPrefixLabel, Value: s.Cfg.PathPrefix})
 
 				lset := labels.New(lbls...)
 
@@ -429,7 +428,7 @@ func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgrou
 				// We remove all private labels after we set the target entry
 				modelLabelSet := make(model.LabelSet, lset.Len())
 				lset.Range(func(lbl labels.Label) {
-					if !strings.HasPrefix(string(lbl.Name), model.ReservedLabelPrefix) {
+					if !strings.HasPrefix(lbl.Name, model.ReservedLabelPrefix) {
 						modelLabelSet[model.LabelName(lbl.Name)] = model.LabelValue(lbl.Value)
 					}
 				})
@@ -459,7 +458,6 @@ func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgrou
 						return err
 					}
 					apiClient = tmp
-
 				}
 
 				// Add LabelFilter if configured

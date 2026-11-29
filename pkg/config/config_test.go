@@ -25,7 +25,9 @@ tls_server_config:
   client_auth_type : "VerifyClientCertIfGiven"
   client_ca_file : "tls-ca-chain.pem"
 `
-	file.Write([]byte(fileContents))
+	if _, err := file.Write([]byte(fileContents)); err != nil {
+		t.Fatal(err)
+	}
 	configFilePath := file.Name()
 
 	cfg, err := ConfigFromFile(configFilePath)

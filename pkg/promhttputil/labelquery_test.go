@@ -1,6 +1,7 @@
 package promhttputil
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/prometheus/prometheus/model/labels"
@@ -51,7 +52,7 @@ func TestMatcherToString(t *testing.T) {
 
 	for _, test := range tests {
 		ret, err := MatcherToString(test.matchers)
-		if err != test.err {
+		if !errors.Is(err, test.err) {
 			t.Fatalf("Mismatch in error expected=%v actual=%v", test.err, err)
 		}
 		if ret != test.result {

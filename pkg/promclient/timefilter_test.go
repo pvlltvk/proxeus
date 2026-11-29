@@ -201,7 +201,6 @@ func TestRelativeTimeFilter(t *testing.T) {
 			{Start: start.Add(time.Hour * -10), End: end.Add(time.Hour * -9)},
 		},
 	})
-
 }
 
 // For time truncation we need to ensure that any new range's start aligns with a multiple of the step from the overall query start
