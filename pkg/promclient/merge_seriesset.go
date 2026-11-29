@@ -12,6 +12,7 @@ import (
 
 	"github.com/pvlltvk/proxeus/pkg/promapi"
 	"github.com/pvlltvk/proxeus/pkg/promhttputil"
+	"github.com/pvlltvk/proxeus/pkg/querybudget"
 )
 
 // This adapts proxeus's HA anti-affinity merge to storage.SeriesSet. Rather than
@@ -102,8 +103,10 @@ func sampleStreamToSeries(ss *model.SampleStream, lbls labels.Labels) storage.Se
 // sample. This decouples the result from the source's lifecycle -- required for
 // the remote_read streaming path, whose lazy ChunkedSeriesSet reads from an HTTP
 // body that is closed (and whose context is canceled) the moment iteration
-// would otherwise happen, after GetValue has already returned.
-func materializeSeriesSet(ss storage.SeriesSet) storage.SeriesSet {
+// would otherwise happen, after GetValue has already returned. Each sample is
+// charged to budget (nil for none) as it is copied, and a breach stops the
+// drain.
+func materializeSeriesSet(ss storage.SeriesSet, budget *querybudget.Budget) storage.SeriesSet {
 	var series []storage.Series
 	for ss.Next() {
 		s := ss.At()
@@ -111,6 +114,9 @@ func materializeSeriesSet(ss storage.SeriesSet) storage.SeriesSet {
 		var samples []chunks.Sample
 		it := s.Iterator(nil)
 		for vt := it.Next(); vt != chunkenc.ValNone; vt = it.Next() {
+			if err := budget.AddSamples(1); err != nil {
+				return promapi.NewSeriesSet(nil, ss.Warnings(), err)
+			}
 			switch vt {
 			case chunkenc.ValFloat:
 				t, v := it.At()

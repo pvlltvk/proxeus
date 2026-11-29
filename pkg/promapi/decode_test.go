@@ -23,7 +23,7 @@ func TestDecodeAnnotationClassification(t *testing.T) {
 		`"warnings":["PromQL warning: something is off"],` +
 		`"infos":["PromQL info: metric might not be a counter"]}`)
 
-	ss := DecodeSeriesSet(body)
+	ss := DecodeSeriesSet(body, nil)
 	if ss.Err() != nil {
 		t.Fatalf("unexpected error: %v", ss.Err())
 	}
@@ -66,7 +66,7 @@ func TestDecodeEdgeResultTypes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ss := DecodeSeriesSet([]byte(tc.body))
+			ss := DecodeSeriesSet([]byte(tc.body), nil)
 			n := 0
 			for ss.Next() {
 				n++
@@ -155,7 +155,7 @@ func TestDecodeSeriesSet(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := dumpSeriesSet(t, DecodeSeriesSet([]byte(tc.body)))
+			got := dumpSeriesSet(t, DecodeSeriesSet([]byte(tc.body), nil))
 			if len(got) != len(tc.want) {
 				t.Fatalf("series count: got %d want %d (%v)", len(got), len(tc.want), got)
 			}
@@ -169,7 +169,7 @@ func TestDecodeSeriesSet(t *testing.T) {
 }
 
 func TestDecodeSeriesSetError(t *testing.T) {
-	ss := DecodeSeriesSet([]byte(`{"status":"error","errorType":"bad_data","error":"boom"}`))
+	ss := DecodeSeriesSet([]byte(`{"status":"error","errorType":"bad_data","error":"boom"}`), nil)
 	if ss.Err() == nil || ss.Err().Error() != "bad_data: boom" {
 		t.Fatalf("expected ResponseError, got %v", ss.Err())
 	}
@@ -242,7 +242,7 @@ func TestDecodeBucketLayoutDrift(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ss := DecodeSeriesSet(tc.body)
+			ss := DecodeSeriesSet(tc.body, nil)
 			if ss.Err() != nil {
 				t.Fatalf("unexpected error: %v", ss.Err())
 			}
@@ -286,7 +286,7 @@ func BenchmarkDecodeSeriesSet(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		ss := DecodeSeriesSet(body)
+		ss := DecodeSeriesSet(body, nil)
 		for ss.Next() {
 			_ = ss.At().Labels()
 		}

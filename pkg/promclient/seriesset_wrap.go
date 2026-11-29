@@ -4,6 +4,8 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/util/annotations"
+
+	"github.com/pvlltvk/proxeus/pkg/querybudget"
 )
 
 // downgradeErrSeriesSet moves any error into the warnings and clears Err(), so
@@ -12,11 +14,18 @@ type downgradeErrSeriesSet struct {
 	storage.SeriesSet
 }
 
-func (d downgradeErrSeriesSet) Err() error { return nil }
+// Err keeps a query budget breach: it is the query's failure, not the
+// downgraded backend's.
+func (d downgradeErrSeriesSet) Err() error {
+	if err := d.SeriesSet.Err(); querybudget.Exceeded(err) {
+		return err
+	}
+	return nil
+}
 
 func (d downgradeErrSeriesSet) Warnings() annotations.Annotations {
 	w := d.SeriesSet.Warnings()
-	if err := d.SeriesSet.Err(); err != nil {
+	if err := d.SeriesSet.Err(); err != nil && !querybudget.Exceeded(err) {
 		w = w.Add(err)
 	}
 	return w

@@ -127,3 +127,49 @@ func TestApacheLoggingHandlerProxiesPostForm(t *testing.T) {
 		t.Errorf("backend echoed %q, want the full form body", body)
 	}
 }
+
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+// The access log runs before authentication, so how much of a form body it
+// buffers is a limit anyone can reach. A larger body must reach the handler
+// whole, but not be read ahead of it.
+func TestApacheLoggingHandlerBoundsFormRead(t *testing.T) {
+	body := "query=" + strings.Repeat("a", 1<<20)
+	counter := &countingReader{r: strings.NewReader(body)}
+	var (
+		readAtHandler int
+		got           string
+		record        *ApacheLogRecord
+	)
+	handler := NewApacheLoggingHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		readAtHandler = counter.n
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading body in the handler: %v", err)
+		}
+		got = string(b)
+	}), func(l *ApacheLogRecord) { record = l })
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/query", counter)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	if got != body {
+		t.Errorf("handler saw %d bytes of body, want %d", len(got), len(body))
+	}
+	if readAtHandler > 128<<10 {
+		t.Errorf("access log read %d bytes ahead of the handler, want at most 128 KiB", readAtHandler)
+	}
+	if record.FormPrefix != "" {
+		t.Errorf("logged form = %q, want nothing logged for an oversized body", record.FormPrefix)
+	}
+}
