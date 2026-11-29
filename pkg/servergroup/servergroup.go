@@ -99,7 +99,10 @@ func NewServerGroup() (*ServerGroup, error) {
 // ServerGroupState encapsulates the state of a serverGroup from service discovery
 type ServerGroupState struct {
 	// Targets is the list of target URLs for this discovery round
-	Targets   []string
+	Targets []string
+	// BaseURLs are the targets' scheme://host{path_prefix} after relabeling,
+	// in the order of Targets.
+	BaseURLs  []string
 	apiClient promclient.API
 
 	ctx       context.Context
@@ -193,7 +196,7 @@ func (s *ServerGroup) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	for k, v := range s.headers {
 		r.Header.Set(k, v)
-		logrus.Tracef("Set ServerGroup custom header %s: %s", k, v)
+		logrus.Tracef("Set ServerGroup custom header %s", k)
 	}
 	// Ensure Body is non-nil so downstream transports (e.g. SigV4) that
 	// unconditionally read the body don't panic on GET requests.
@@ -278,6 +281,7 @@ func apiClientMetricFunc(sgName string, targets []string) promclient.MultiAPIMet
 
 func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgroup.Group) (err error) {
 	targets := make([]string, 0)
+	baseURLs := make([]string, 0)
 	apiClients := make([]promclient.API, 0)
 	queryParams := s.Cfg.queryParams()
 
@@ -334,6 +338,7 @@ func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgrou
 				}
 
 				targets = append(targets, u.Host)
+				baseURLs = append(baseURLs, strings.TrimRight(u.String(), "/"))
 
 				client, err := api.NewClient(api.Config{Address: u.String(), Client: s.queryClient()})
 				if err != nil {
@@ -477,7 +482,8 @@ func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgrou
 	}
 
 	newState := &ServerGroupState{
-		Targets: targets,
+		Targets:  targets,
+		BaseURLs: baseURLs,
 		// Add error wrap for this specific servergroup. Query stats sit inside
 		// ignore_error/downgrade_error below, so a hidden failure still shows.
 		apiClient: &promclient.QueryStatsAPI{

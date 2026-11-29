@@ -244,10 +244,14 @@ func (c *Config) queryParams() url.Values {
 		params = c.VictoriaMetrics.queryParams()
 	}
 	for k, v := range c.QueryParams {
-		params.Set(k, v)
+		params.Set(k, string(v))
 	}
 	return params
 }
+
+// DownstreamParams returns the query params every downstream HTTP call of this
+// group carries, for callers that build their own requests.
+func (c *Config) DownstreamParams() url.Values { return c.queryParams() }
 
 // httpHeaders returns the headers to set on every downstream HTTP call: those
 // derived from the dialect block first, then the generic http_headers map which
@@ -258,7 +262,7 @@ func (c *Config) httpHeaders() map[string]string {
 		headers["X-Scope-OrgID"] = c.Mimir.Tenant
 	}
 	for k, v := range c.HTTPClientHeaders {
-		headers[k] = v
+		headers[k] = string(v)
 	}
 	return headers
 }
