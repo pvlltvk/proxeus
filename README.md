@@ -410,6 +410,9 @@ and so is that product.
 
 **Layering** works — proxeus in front of proxeus is fine, since it is itself a Prometheus-compatible API endpoint.
 
+**Not supported:** `/api/v1/status/flags` returns a hardcoded `{}` — proxeus is not a Prometheus server and has no
+flags to report.
+
 **Monitoring proxeus itself:** scrape its `/metrics` and import
 [`deploy/grafana/proxeus-dashboard.json`](deploy/grafana/proxeus-dashboard.json) — per-backend request rate, latency
 percentiles and errors, `proxeus_server_group_targets` (alert on `== 0`), and cross-group dedup collisions.

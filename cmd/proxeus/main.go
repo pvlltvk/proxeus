@@ -644,12 +644,12 @@ func main() {
 	tsdbStatusPath := path.Join(webOptions.RoutePrefix, "/api/v1/status/tsdb")
 	remoteReadPath := path.Join(webOptions.RoutePrefix, "/api/v1/read")
 	proxeusPathPrefix := path.Join(webOptions.RoutePrefix, "/proxeus")
-	debugStripPrefix := strings.Trim(webOptions.RoutePrefix, "/")
+	debugStripPrefix := strings.TrimRight(webOptions.RoutePrefix, "/")
 	// The injected index.html references bundled assets at <prefix>/assets/*
 	// (see buildInjectedReactApp). Serve them from the proxeus-owned Mantine
 	// embed, which is rooted at the mantine-ui dir so "/assets/<file>" resolves.
-	// Unlike debugStripPrefix, this keeps the leading slash: after stripping the
-	// route prefix the path must still start with "/" (e.g. "" at root, "/foo"
+	// The strip prefix keeps the leading slash: after stripping the route
+	// prefix the path must still start with "/" (e.g. "" at root, "/foo"
 	// under -web.route-prefix=/foo).
 	mantineAssetsPathPrefix := path.Join(webOptions.RoutePrefix, "/assets")
 	mantineAssetsStripPrefix := strings.TrimRight(webOptions.RoutePrefix, "/")

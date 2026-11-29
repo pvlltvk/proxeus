@@ -351,3 +351,34 @@ func TestMergeLabelSetsDeterministic(t *testing.T) {
 		}
 	})
 }
+
+// TestMergeLabelSetsHashedCollision forces every reduced labelset onto one hash:
+// distinct labelsets must both survive, while real duplicates still collapse.
+func TestMergeLabelSetsHashedCollision(t *testing.T) {
+	ignore := map[model.LabelName]struct{}{"backend": {}}
+	sameHash := func(model.LabelSet) model.Fingerprint { return 1 }
+
+	inputs := []OrdinalLabelSets{
+		{Ordinal: 0, Sets: []model.LabelSet{
+			{"__name__": "up", "instance": "x", "backend": "sg0"},
+			{"__name__": "up", "instance": "y", "backend": "sg0"},
+		}},
+		{Ordinal: 1, Sets: []model.LabelSet{
+			{"__name__": "up", "instance": "z", "backend": "sg1"},
+			{"__name__": "up", "instance": "y", "backend": "sg1"},
+		}},
+	}
+
+	got, stats := mergeLabelSetsHashed(inputs, ignore, sameHash)
+	if len(got) != 3 {
+		t.Fatalf("expected x, y and z kept, got %d: %v", len(got), got)
+	}
+	if stats.Collisions != 1 {
+		t.Fatalf("expected only the y/y duplicate to collide, got %d", stats.Collisions)
+	}
+	for _, ls := range got {
+		if ls["instance"] == "y" && ls["backend"] != "sg0" {
+			t.Fatalf("expected sg0 to win for y, got backend=%q", ls["backend"])
+		}
+	}
+}

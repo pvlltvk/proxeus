@@ -105,6 +105,9 @@ type ServerGroupState struct {
 	// in the order of Targets.
 	BaseURLs  []string
 	apiClient promclient.API
+	// buckets is the number of distinct label sets added to target results:
+	// targets with identical labels are HA replicas, the rest are shards.
+	buckets int
 
 	ctx       context.Context
 	ctxCancel context.CancelFunc
@@ -284,6 +287,7 @@ func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgrou
 	targets := make([]string, 0)
 	baseURLs := make([]string, 0)
 	apiClients := make([]promclient.API, 0)
+	targetKeys := make(map[model.Fingerprint]struct{})
 	queryParams := s.Cfg.queryParams()
 
 	ctx, ctxCancel := context.WithCancel(s.ctx)
@@ -444,7 +448,9 @@ func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgrou
 				}
 
 				// Add labels
-				apiClient = &promclient.AddLabelClient{apiClient, modelLabelSet.Merge(s.Cfg.Labels)}
+				targetLabels := modelLabelSet.Merge(s.Cfg.Labels)
+				targetKeys[targetLabels.Fingerprint()] = struct{}{}
+				apiClient = &promclient.AddLabelClient{apiClient, targetLabels}
 
 				// Add MetricRelabel if set
 				if len(s.Cfg.MetricsRelabelConfigs) > 0 {
@@ -478,7 +484,7 @@ func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgrou
 	}
 
 	logrus.Debugf("Updating targets from discovery manager: %v", targets)
-	apiClient, err := promclient.NewMultiAPI(apiClients, s.Cfg.GetAntiAffinity(), s.Cfg.AntiAffinityDynamic, apiClientMetricFunc(sgName, targets), 1, s.Cfg.GetPreferMax())
+	multiAPI, err := promclient.NewMultiAPI(apiClients, s.Cfg.GetAntiAffinity(), s.Cfg.AntiAffinityDynamic, apiClientMetricFunc(sgName, targets), 1, s.Cfg.GetPreferMax())
 	if err != nil {
 		return err
 	}
@@ -486,10 +492,11 @@ func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgrou
 	newState := &ServerGroupState{
 		Targets:  targets,
 		BaseURLs: baseURLs,
+		buckets:  len(targetKeys),
 		// Add error wrap for this specific servergroup. Query stats sit inside
 		// ignore_error/downgrade_error below, so a hidden failure still shows.
 		apiClient: &promclient.QueryStatsAPI{
-			API:     &promclient.ErrorWrap{A: apiClient, Msg: fmt.Sprintf("error in servergroup ord=%d", s.Cfg.Ordinal)},
+			API:     &promclient.ErrorWrap{A: multiAPI, Msg: fmt.Sprintf("error in servergroup ord=%d", s.Cfg.Ordinal)},
 			Ordinal: s.Cfg.Ordinal,
 		},
 		ctx:       ctx,
@@ -648,6 +655,14 @@ func (s *ServerGroup) State() *ServerGroupState {
 		return ret
 	}
 	return nil
+}
+
+// SingleBucket reports whether every current target shares the same key
+// labels, i.e. all targets are HA replicas and each one sees the whole series
+// set. With several buckets the results of the shards are unioned instead.
+func (s *ServerGroup) SingleBucket() bool {
+	st := s.State()
+	return st == nil || st.buckets <= 1
 }
 
 // GetValue loads the raw data for a given set of matchers in the time range
