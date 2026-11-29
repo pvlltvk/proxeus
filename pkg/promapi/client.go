@@ -73,7 +73,7 @@ func (c *Client) Query(ctx context.Context, query string, ts time.Time) storage.
 	if err != nil {
 		return storage.ErrSeriesSet(err)
 	}
-	return DecodeSeriesSet(body)
+	return DecodeSeriesSet(body, nil)
 }
 
 // QueryRange runs a range query.
@@ -87,7 +87,7 @@ func (c *Client) QueryRange(ctx context.Context, query string, r Range) storage.
 	if err != nil {
 		return storage.ErrSeriesSet(err)
 	}
-	return DecodeSeriesSet(body)
+	return DecodeSeriesSet(body, nil)
 }
 
 // Select fetches the raw series matching the matchers over [start, end]. It is

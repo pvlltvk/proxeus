@@ -31,6 +31,7 @@ import (
 	"github.com/pvlltvk/proxeus/pkg/logging"
 	"github.com/pvlltvk/proxeus/pkg/middleware"
 	"github.com/pvlltvk/proxeus/pkg/promclient"
+	"github.com/pvlltvk/proxeus/pkg/querybudget"
 	//	sd_config "github.com/prometheus/prometheus/discovery/config"
 )
 
@@ -383,13 +384,14 @@ func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgrou
 					if err != nil {
 						return err
 					}
+					rc, ok := remoteStorageClient.(*remote.Client)
+					if !ok {
+						return fmt.Errorf("unexpected remote read client %T", remoteStorageClient)
+					}
 					if s.Cfg.HTTPConfig.HTTPConfig.FollowRedirects {
-						rc, ok := remoteStorageClient.(*remote.Client)
-						if !ok {
-							return fmt.Errorf("unexpected remote read client %T", remoteStorageClient)
-						}
 						rc.Client.CheckRedirect = sameHostRedirect
 					}
+					rc.Client.Transport = querybudget.RoundTripper(rc.Client.Transport)
 
 					apiClient = &promclient.PromAPIRemoteRead{apiClient, remoteStorageClient}
 				}
@@ -612,7 +614,7 @@ func (s *ServerGroup) ApplyConfig(cfg *Config) error {
 		rt = config_util.NewHeadersRoundTripper(&headers, rt)
 	}
 
-	s.client = &http.Client{Transport: rt}
+	s.client = &http.Client{Transport: querybudget.RoundTripper(rt)}
 
 	if err := s.targetManager.ApplyConfig(map[string]discovery.Configs{"foo": cfg.ServiceDiscoveryConfigs}); err != nil {
 		return err

@@ -22,6 +22,7 @@ import (
 
 	"github.com/pvlltvk/proxeus/pkg/promapi"
 	"github.com/pvlltvk/proxeus/pkg/promhttputil"
+	"github.com/pvlltvk/proxeus/pkg/querybudget"
 )
 
 const epVMExport = "/api/v1/export"
@@ -104,7 +105,7 @@ func (p *PromAPIVMExport) GetValue(ctx context.Context, start, end time.Time, ma
 		}
 		return storage.ErrSeriesSet(fmt.Errorf("export returned %s: %s", resp.Status, msg))
 	}
-	return decodeExportSeriesSet(bytes.NewReader(body))
+	return decodeExportSeriesSet(bytes.NewReader(body), querybudget.FromContext(ctx))
 }
 
 // exportSeries accumulates the samples of one labelset across the lines it was
@@ -120,8 +121,10 @@ type exportSeries struct {
 //
 // One labelset spans several lines when max_rows_per_line splits it, so lines
 // are grouped by labelset and their samples merged. The result is ordered by
-// labels, since the order series come back in is unspecified.
-func decodeExportSeriesSet(r io.Reader) storage.SeriesSet {
+// labels, since the order series come back in is unspecified. Each value is
+// charged to budget (nil for none) as it is read, so a breach stops the decode
+// within the line being read.
+func decodeExportSeriesSet(r io.Reader, budget *querybudget.Budget) storage.SeriesSet {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64<<10), exportMaxLineBytes)
 
@@ -136,7 +139,7 @@ func decodeExportSeriesSet(r io.Reader) storage.SeriesSet {
 		if len(line) == 0 {
 			continue
 		}
-		lbls, samples, err := decodeExportLine(line, &builder)
+		lbls, samples, err := decodeExportLine(line, &builder, budget)
 		if err != nil {
 			return storage.ErrSeriesSet(err)
 		}
@@ -163,7 +166,7 @@ func decodeExportSeriesSet(r io.Reader) storage.SeriesSet {
 
 // decodeExportLine decodes one NDJSON line into its labelset and samples. The
 // builder is reused across lines.
-func decodeExportLine(line []byte, builder *labels.ScratchBuilder) (labels.Labels, []chunks.Sample, error) {
+func decodeExportLine(line []byte, builder *labels.ScratchBuilder, budget *querybudget.Budget) (labels.Labels, []chunks.Sample, error) {
 	iter := exportJSON.BorrowIterator(line)
 	defer exportJSON.ReturnIterator(iter)
 
@@ -180,6 +183,9 @@ func decodeExportLine(line []byte, builder *labels.ScratchBuilder) (labels.Label
 			}
 		case "values":
 			for iter.ReadArray() {
+				if err := budget.AddSamples(1); err != nil {
+					return labels.EmptyLabels(), nil, err
+				}
 				values = append(values, readExportValue(iter))
 			}
 		case "timestamps":

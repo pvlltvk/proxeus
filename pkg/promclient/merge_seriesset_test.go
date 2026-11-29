@@ -203,7 +203,7 @@ func TestMaterializeSeriesSetDecouplesFromSource(t *testing.T) {
 		canceled: &canceled,
 	})
 
-	materialized := materializeSeriesSet(src)
+	materialized := materializeSeriesSet(src, nil)
 
 	// Source goes dead, as if GetValue had returned and the body/context closed.
 	canceled = true
