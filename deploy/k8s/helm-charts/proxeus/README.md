@@ -82,6 +82,7 @@ namespace scope and a port filter, e.g.
 | `rbac.create` | `true` | ClusterRole reading pods/services/endpoints, for `kubernetes_sd_configs` |
 | `podSecurityContext` / `securityContext` | locked down | non-root 65534, read-only root filesystem, all capabilities dropped, `RuntimeDefault` seccomp |
 | `storage.path` | `/var/lib/proxeus` on an `emptyDir` | see [Storage](#storage) |
+| `query.maxConcurrency` / `query.maxBackendSamples` | 16 / 1M | `--query.max-concurrency` and `--query.max-backend-samples`; peak decode memory ≈ their product × ~100 bytes, so raise them with `resources.limits.memory` |
 | `resources` | 500m/1Gi requested, 2Gi limit | a floor for one quiet replica, not a recommendation |
 | `configCheck.enabled` | `true` | init container running `--check-config` |
 | `webLifecycle` | `false` | see [Reloading config](#reloading-config) |

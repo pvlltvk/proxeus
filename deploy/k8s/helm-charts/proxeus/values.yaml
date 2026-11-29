@@ -196,6 +196,19 @@ shutdownTimeout: 60s
 # honoring any override of the matching flag in extraArgs.
 terminationGracePeriodSeconds: ""
 
+# Peak decode memory is roughly maxConcurrency x maxBackendSamples x ~100 bytes
+# (decoded samples plus the response body): 16 x 1M is about 1.6 GB, inside the
+# 2Gi limit below. Raise them together with resources.limits.memory. Queries over
+# maxConcurrency wait for a slot rather than fail; a query decoding more than
+# maxBackendSamples from its backends fails with 422. Dashboards are mostly
+# pushed down and stay far below 1M; long raw-fetch queries are what hit it.
+query:
+  # --query.max-concurrency (the binary's default, -1, is unbounded).
+  maxConcurrency: 16
+  # --query.max-backend-samples (the binary's default, 0, follows
+  # --query.max-samples, 50M).
+  maxBackendSamples: 1000000
+
 # A fan-out proxy pays for merging and deduplicating series from every backend
 # it queries, so these are a floor for a single low-traffic replica rather than
 # a recommendation: size them against your own fan-out width and query range.
