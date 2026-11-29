@@ -137,6 +137,10 @@
       html += '<div data-not-applied style="font-size:0.8rem;' + TEXT + '">Not applied, this backend does not support it: ' +
         escHtml(g.notApplied.map(function(f) { return FILTER_NAMES[f] || f; }).join(', ')) + '</div>';
     }
+    if (g.unscoped && g.unscoped.length) {
+      html += '<div data-unscoped style="font-size:0.8rem;' + ERR + '">Not scoped, numbers cover the whole backend: ' +
+        escHtml(g.unscoped.join(', ')) + '</div>';
+    }
     if (!g.error) {
       var tables = LISTS.map(function(l) { return listTable(g, l); }).filter(Boolean);
       if (tables.length) {

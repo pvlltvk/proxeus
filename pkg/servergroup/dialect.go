@@ -249,6 +249,10 @@ func (c *Config) queryParams() url.Values {
 	return params
 }
 
+// DownstreamParams returns the query params every downstream HTTP call of this
+// group carries, for callers that build their own requests.
+func (c *Config) DownstreamParams() url.Values { return c.queryParams() }
+
 // httpHeaders returns the headers to set on every downstream HTTP call: those
 // derived from the dialect block first, then the generic http_headers map which
 // overrides them on key conflict.
