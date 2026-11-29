@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -818,6 +819,36 @@ func TestBasicProviderCachesVerifications(t *testing.T) {
 	}
 	if len(p.verified) != 1 {
 		t.Fatalf("cached %d verifications after a wrong password, want 1", len(p.verified))
+	}
+}
+
+// bcrypt ignores everything past 72 bytes, so a longer password must neither
+// authenticate on the strength of its prefix nor add cache entries.
+func TestBasicProviderRejectsPasswordsBeyondBcryptLimit(t *testing.T) {
+	password := strings.Repeat("a", maxPasswordLen)
+	p := newBasicProvider(&BasicConfig{Users: map[string]config_util.Secret{
+		"alice": config_util.Secret(hashFor(t, password)),
+	}})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/query", nil)
+	req.SetBasicAuth("alice", password)
+	if _, err := p.authenticate(req); err != nil {
+		t.Fatalf("authenticate with the real password: %v", err)
+	}
+
+	for i := 0; i < 50; i++ {
+		req.SetBasicAuth("alice", fmt.Sprintf("%s-suffix-%d", password, i))
+		if _, err := p.authenticate(req); err == nil {
+			t.Fatalf("authenticate with a changed suffix %d succeeded", i)
+		}
+	}
+	if len(p.verified) != 1 {
+		t.Fatalf("cached %d verifications, want 1", len(p.verified))
+	}
+
+	req.SetBasicAuth("alice", password[:len(password)-1]+"b")
+	if _, err := p.authenticate(req); err == nil {
+		t.Fatal("authenticate with a wrong password succeeded")
 	}
 }
 
