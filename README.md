@@ -183,6 +183,7 @@ helm install proxeus oci://ghcr.io/pvlltvk/charts/proxeus --version <chart versi
 ```
 
 A commented example config lives at [`cmd/proxeus/config.yaml`](cmd/proxeus/config.yaml).
+An unknown key anywhere in the config (a typo like `inject_matcher`) is an error at load, at `--check-config` and on reload.
 
 ### Minimal config
 
