@@ -89,6 +89,11 @@ func validateCrossGroupDedupIgnoreLabels(names []string) error {
 	return nil
 }
 
+// DefaultPartialResponseGroupTimeout is the group timeout when
+// cross_group_partial_response is on and a group sets none: without one a hung
+// backend holds every query until --query.timeout and then fails it.
+const DefaultPartialResponseGroupTimeout = 30 * time.Second
+
 // ConfigFromFile loads a config file at path
 func ConfigFromFile(path string) (*Config, error) {
 	configBytes, err := os.ReadFile(path)
@@ -110,6 +115,12 @@ func ConfigFromBytes(configBytes []byte) (*Config, error) {
 
 	if err := rejectWriteSide(&cfg.PromConfig); err != nil {
 		return nil, err
+	}
+
+	if cfg.CrossGroupPartialResponse {
+		for _, sg := range cfg.ServerGroups {
+			sg.DefaultTimeout(DefaultPartialResponseGroupTimeout)
+		}
 	}
 
 	// Validate here rather than only in ProxyStorage.ApplyConfig so --check-config

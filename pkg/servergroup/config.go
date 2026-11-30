@@ -194,6 +194,9 @@ type Config struct {
 	// off fails like an unreachable backend: a partial-response warning when
 	// cross_group_partial_response is on, a query error otherwise.
 	Timeout time.Duration `yaml:"timeout,omitempty"`
+	// timeoutSet tells an explicit `timeout: 0` (no group timeout) from an
+	// absent key, which DefaultTimeout may fill in.
+	timeoutSet bool
 
 	// MaxIdleConns, servergroup maximum number of idle connections to keep open.
 	MaxIdleConns int `yaml:"max_idle_conns,omitempty"`
@@ -325,9 +328,14 @@ func (c *Config) GetInjectMatchers() ([]*labels.Matcher, error) {
 // UnmarshalYAML implements the yaml.Unmarshaler interface.
 func (c *Config) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	*c = DefaultConfig
+	c.Timeout = unsetTimeout
 
 	if err := discovery.UnmarshalYAMLWithInlineConfigs(c, unmarshal); err != nil {
 		return err
+	}
+	c.timeoutSet = c.Timeout != unsetTimeout
+	if !c.timeoutSet {
+		c.Timeout = DefaultConfig.Timeout
 	}
 
 	if err := c.validateAuthConfig(); err != nil {
@@ -345,6 +353,17 @@ func (c *Config) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	}
 
 	return nil
+}
+
+// unsetTimeout marks Timeout as absent while unmarshaling. A negative timeout
+// means nothing, so -1ns is free to stand for "not set".
+const unsetTimeout = time.Duration(-1)
+
+// DefaultTimeout sets the group timeout to d unless the config sets one.
+func (c *Config) DefaultTimeout(d time.Duration) {
+	if !c.timeoutSet {
+		c.Timeout = d
+	}
 }
 
 // validateAuthConfig ensures that at most one authentication method is configured

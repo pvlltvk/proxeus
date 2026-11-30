@@ -144,6 +144,10 @@ func reloadConfig(noStepSuqueryInterval *safePromQLNoStepSubqueryInterval, notif
 		return fmt.Errorf("error loading cfg: %w", err)
 	}
 
+	for _, name := range longGroupTimeouts(cfg, opts.QueryTimeout) {
+		logrus.Warnf("server group %q: timeout is not shorter than --query.timeout (%s), so a hung backend fails the whole query instead of being dropped from it", name, opts.QueryTimeout)
+	}
+
 	failed := false
 	for _, rl := range rls {
 		if err := rl.ApplyConfig(cfg); err != nil {
@@ -157,6 +161,18 @@ func reloadConfig(noStepSuqueryInterval *safePromQLNoStepSubqueryInterval, notif
 	}
 	noStepSuqueryInterval.Set(cfg.PromConfig.GlobalConfig.EvaluationInterval)
 	return nil
+}
+
+// longGroupTimeouts names the server groups whose timeout cannot fire before
+// the query timeout does.
+func longGroupTimeouts(cfg *proxyconfig.Config, queryTimeout time.Duration) []string {
+	var names []string
+	for _, sg := range cfg.ServerGroups {
+		if queryTimeout > 0 && sg.Timeout >= queryTimeout {
+			names = append(names, sg.Name)
+		}
+	}
+	return names
 }
 
 // loadReactScripts reads the embedded head.js/stats.js/nav.js/cardinality.js files used to inject

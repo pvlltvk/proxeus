@@ -123,6 +123,39 @@ func TestConfigFromBytesFillGapsDefault(t *testing.T) {
 	}
 }
 
+func TestConfigFromBytesGroupTimeoutDefault(t *testing.T) {
+	const tmpl = `
+proxeus:
+  cross_group_dedup: true
+  cross_group_partial_response: %t
+  server_groups:
+    - name: a
+      labels: {backend: a}
+%s`
+	for _, tc := range []struct {
+		name    string
+		partial bool
+		timeout string
+		want    time.Duration
+	}{
+		{"absent with partial response", true, "", 30 * time.Second},
+		{"absent without partial response", false, "", 0},
+		{"explicit zero with partial response", true, "      timeout: 0s\n", 0},
+		{"explicit value", true, "      timeout: 5s\n", 5 * time.Second},
+		{"explicit value without partial response", false, "      timeout: 5s\n", 5 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := ConfigFromBytes([]byte(fmt.Sprintf(tmpl, tc.partial, tc.timeout)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.ServerGroups[0].Timeout; got != tc.want {
+				t.Fatalf("timeout = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestConfigFromBytesRejectsWriteSide(t *testing.T) {
 	for _, raw := range []string{
 		"rule_files: ['*.rules']\n",

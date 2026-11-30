@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	proxyconfig "github.com/pvlltvk/proxeus/pkg/config"
 )
 
 // partialConfig is two groups with partial response on: a healthy first group
@@ -120,5 +122,32 @@ func TestPartialTimeout_BrokenGroupBecomesWarning(t *testing.T) {
 				t.Fatalf("warnings %q, want one naming the group timeout", resp.Warnings)
 			}
 		})
+	}
+}
+
+func TestLongGroupTimeouts(t *testing.T) {
+	cfg, err := proxyconfig.ConfigFromBytes([]byte(`
+proxeus:
+  cross_group_dedup: true
+  cross_group_partial_response: true
+  server_groups:
+    - name: defaulted
+      labels: {backend: a}
+    - name: equal
+      timeout: 2m
+      labels: {backend: b}
+    - name: longer
+      timeout: 5m
+      labels: {backend: c}
+    - name: unbounded
+      timeout: 0s
+      labels: {backend: d}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := longGroupTimeouts(cfg, 2*time.Minute)
+	if strings.Join(got, ",") != "equal,longer" {
+		t.Fatalf("got %q, want the groups whose timeout is at least --query.timeout: equal, longer", got)
 	}
 }
