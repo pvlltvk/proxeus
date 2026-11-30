@@ -136,7 +136,7 @@ func newTraceHarness(t *testing.T, exact bool) *traceHarness {
 
 // newProxyHarness serves a real ProxyStorage loaded from cfgYAML the way main
 // does: the engine carries the NodeReplacer, and the API handler has the stats
-// renderer and the stats wrapper in front of it.
+// renderer and the stats and partial-response wrappers in front of it.
 func newProxyHarness(t *testing.T, cfgYAML string) *traceHarness {
 	t.Helper()
 	cfg := &proxyconfig.Config{}
@@ -185,10 +185,24 @@ func newProxyHarness(t *testing.T, cfgYAML string) *traceHarness {
 	})
 	h.SetReady(web.Ready)
 	return &traceHarness{
-		handler: withQueryStats(h.HTTPHandler(), "/", queryStatsGroups(ps)),
+		handler: harnessRoutes(h.HTTPHandler(), ps),
 		engine:  engine,
 		ps:      ps,
 	}
+}
+
+// harnessRoutes routes the way main does for the endpoints the tests use:
+// metadata goes to proxeus' own handler, everything else to the Prometheus API.
+func harnessRoutes(api http.Handler, ps *proxystorage.ProxyStorage) http.Handler {
+	promHandler := withPartialResponse(withQueryStats(api, "/", queryStatsGroups(ps)), "/", ps)
+	metadata := withPartialResponse(http.HandlerFunc(ps.MetadataHandler), "/", ps)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/metadata" {
+			metadata.ServeHTTP(w, r)
+			return
+		}
+		promHandler.ServeHTTP(w, r)
+	})
 }
 
 func traceForm(endpoint, query string, extra ...string) url.Values {

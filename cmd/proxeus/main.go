@@ -630,7 +630,10 @@ func main() {
 	// the API routes a second time.
 	backendLimit := backendSampleLimit(opts.QueryMaxBackendSamples, opts.QueryMaxSamples)
 	promHandler := withQueryBudget(
-		withQueryStats(webHandler.HTTPHandler(), webOptions.RoutePrefix, queryStatsGroups(ps)),
+		withPartialResponse(
+			withQueryStats(webHandler.HTTPHandler(), webOptions.RoutePrefix, queryStatsGroups(ps)),
+			webOptions.RoutePrefix, ps,
+		),
 		backendLimit,
 	)
 
@@ -714,7 +717,7 @@ func main() {
 
 	registerOverrides(r, promHandler, map[string]http.HandlerFunc{
 		configPath:     ps.ConfigHandler,
-		metadataPath:   withQueryBudget(http.HandlerFunc(ps.MetadataHandler), backendLimit).ServeHTTP,
+		metadataPath:   withQueryBudget(withPartialResponse(http.HandlerFunc(ps.MetadataHandler), webOptions.RoutePrefix, ps), backendLimit).ServeHTTP,
 		walReplayPath:  ps.WalReplayHandler,
 		flagsPath:      ps.FlagsHandler,
 		tsdbStatusPath: tsdbStatusNotServed(path.Join(webOptions.RoutePrefix, "/proxeus/api/cardinality.json")),

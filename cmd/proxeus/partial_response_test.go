@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	proxyconfig "github.com/pvlltvk/proxeus/pkg/config"
 )
 
@@ -34,15 +36,17 @@ proxeus:
 `
 
 type partialResponse struct {
-	Status string `json:"status"`
-	Data   struct {
+	Status   string          `json:"status"`
+	RawData  json.RawMessage `json:"data"`
+	Error    string          `json:"error"`
+	Warnings []string        `json:"warnings"`
+	// Data is RawData decoded for query and query_range.
+	Data struct {
 		Result []struct {
 			Metric map[string]string `json:"metric"`
 			Value  []any             `json:"value"`
 		} `json:"result"`
-	} `json:"data"`
-	Error    string   `json:"error"`
-	Warnings []string `json:"warnings"`
+	} `json:"-"`
 }
 
 // serveAPI sends form to the handler and decodes the reply, whatever its status.
@@ -60,6 +64,11 @@ func serveAPI(t *testing.T, h http.Handler, method, target string, form url.Valu
 	var resp partialResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode %d %s: %v", rec.Code, rec.Body.String(), err)
+	}
+	if strings.HasPrefix(target, "/api/v1/query") && len(resp.RawData) > 0 {
+		if err := json.Unmarshal(resp.RawData, &resp.Data); err != nil {
+			t.Fatalf("decode data %s: %v", resp.RawData, err)
+		}
 	}
 	return rec.Code, resp
 }
@@ -178,5 +187,120 @@ func TestPartialResponse_NoContributingGroupAnswered(t *testing.T) {
 				t.Fatalf("x{backend=\"neither\"}: status %d with %d results, want an empty success", code, len(resp.Data.Result))
 			}
 		})
+	}
+}
+
+// newDegradedHarness is partialConfig with the second group answering 503 and
+// partial response set to partial.
+func newDegradedHarness(t *testing.T, partial bool) *traceHarness {
+	t.Helper()
+	first := newTraceBackend(t, traceSample{job: "a", instance: "1"}, traceSample{job: "b", instance: "2"})
+	second := newBrokenBackend(t, unavailable)
+	cfg := fmt.Sprintf(partialConfig, first, "5s", second)
+	cfg = strings.Replace(cfg, "cross_group_partial_response: true", fmt.Sprintf("cross_group_partial_response: %t", partial), 1)
+	return newProxyHarness(t, cfg)
+}
+
+// strictEndpoints are the endpoints the partial_response parameter applies
+// to, each with a request the healthy first group can answer. Metadata is
+// covered by TestPartialResponsePath and the promclient tests: the test
+// backends serve no metadata.
+var strictEndpoints = map[string]url.Values{
+	"/api/v1/query":            traceForm("/api/v1/query", "sum(x)"),
+	"/api/v1/query_range":      traceForm("/api/v1/query_range", "sum(x)"),
+	"/api/v1/series":           {"match[]": {"x"}},
+	"/api/v1/labels":           {"match[]": {"x"}},
+	"/api/v1/label/job/values": {"match[]": {"x"}},
+}
+
+func TestPartialResponse_ParamForcesStrict(t *testing.T) {
+	h := newDegradedHarness(t, true)
+	for endpoint, form := range strictEndpoints {
+		for _, method := range []string{http.MethodGet, http.MethodPost} {
+			if method == http.MethodPost && strings.HasPrefix(endpoint, "/api/v1/label/") {
+				continue // label values are GET only
+			}
+			t.Run(method+endpoint, func(t *testing.T) {
+				code, resp := serveAPI(t, h.handler, method, endpoint, form)
+				if code != http.StatusOK || len(resp.Warnings) == 0 {
+					t.Fatalf("without the parameter: status %d (%s), warnings %q; want a partial 200", code, resp.Error, resp.Warnings)
+				}
+				for _, v := range []string{"false", "0"} {
+					strict := url.Values{"partial_response": {v}}
+					for k, vs := range form {
+						strict[k] = vs
+					}
+					code, resp = serveAPI(t, h.handler, method, endpoint, strict)
+					if code == http.StatusOK || resp.Status != "error" {
+						t.Fatalf("partial_response=%s: status %d %q, want an error", v, code, resp.Status)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPartialResponse_ParamCannotEnable(t *testing.T) {
+	h := newDegradedHarness(t, false)
+	form := traceForm("/api/v1/query", "sum(x)", "partial_response", "true")
+	code, resp := serveAPI(t, h.handler, http.MethodGet, "/api/v1/query", form)
+	if code == http.StatusOK || resp.Status != "error" {
+		t.Fatalf("partial_response=true with the config off: status %d %q, want an error", code, resp.Status)
+	}
+}
+
+func TestPartialResponse_CounterOncePerRequestPerGroup(t *testing.T) {
+	h := newDegradedHarness(t, true)
+	counter := partialResponses.WithLabelValues("second")
+	healthy := partialResponses.WithLabelValues("first")
+
+	before, beforeHealthy := testutil.ToFloat64(counter), testutil.ToFloat64(healthy)
+	// Two aggregations: the failed group is asked twice within one request.
+	code, resp := serveAPI(t, h.handler, http.MethodGet, "/api/v1/query", traceForm("/api/v1/query", "sum(x) + count(x)"))
+	if code != http.StatusOK {
+		t.Fatalf("status %d (%s), want a partial 200", code, resp.Error)
+	}
+	if got := testutil.ToFloat64(counter) - before; got != 1 {
+		t.Fatalf("counter for the failed group rose by %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(healthy) - beforeHealthy; got != 0 {
+		t.Fatalf("counter for the healthy group rose by %v, want 0", got)
+	}
+
+	before = testutil.ToFloat64(counter)
+	code, _ = serveAPI(t, h.handler, http.MethodGet, "/api/v1/query", traceForm("/api/v1/query", "sum(x)", "partial_response", "false"))
+	if code == http.StatusOK {
+		t.Fatal("strict request succeeded")
+	}
+	if got := testutil.ToFloat64(counter) - before; got != 0 {
+		t.Fatalf("a strict request that failed moved the counter by %v, want 0", got)
+	}
+
+	before = testutil.ToFloat64(counter)
+	if code, _ = serveAPI(t, h.handler, http.MethodGet, "/api/v1/series", url.Values{"match[]": {"x"}}); code != http.StatusOK {
+		t.Fatalf("series: status %d", code)
+	}
+	if got := testutil.ToFloat64(counter) - before; got != 1 {
+		t.Fatalf("series: counter rose by %v, want 1", got)
+	}
+}
+
+func TestPartialResponsePaths(t *testing.T) {
+	applies := partialResponsePaths("/prefix")
+	for p, want := range map[string]bool{
+		"/prefix/api/v1/query":            true,
+		"/prefix/api/v1/query_range":      true,
+		"/prefix/api/v1/series":           true,
+		"/prefix/api/v1/labels":           true,
+		"/prefix/api/v1/label/job/values": true,
+		"/prefix/api/v1/metadata":         true,
+		"/prefix/api/v1/query_exemplars":  false,
+		"/prefix/api/v1/label/job":        false,
+		"/prefix/api/v1/status/config":    false,
+		"/api/v1/query":                   false,
+	} {
+		if got := applies(p); got != want {
+			t.Errorf("%s: got %t, want %t", p, got, want)
+		}
 	}
 }
