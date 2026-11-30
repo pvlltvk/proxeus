@@ -195,9 +195,11 @@ func (c *AddLabelClient) LabelNames(ctx context.Context, matchers []string, star
 		return nil, nil, err
 	}
 	if !ok {
+		markSkipped(ctx)
 		return nil, nil, nil
 	}
 
+	markAsked(ctx)
 	l, w, err := c.API.LabelNames(ctx, matchers, startTime, endTime)
 	if err != nil {
 		return nil, nil, err
@@ -225,9 +227,11 @@ func (c *AddLabelClient) LabelValues(ctx context.Context, label string, matchers
 		return nil, nil, err
 	}
 	if !ok {
+		markSkipped(ctx)
 		return nil, nil, nil
 	}
 
+	markAsked(ctx)
 	val, w, err := c.API.LabelValues(ctx, label, matchers, startTime, endTime)
 	if err != nil {
 		return nil, w, err
@@ -263,9 +267,11 @@ func (c *AddLabelClient) Query(ctx context.Context, query string, ts time.Time) 
 		return storage.ErrSeriesSet(err)
 	}
 	if !filterVisitor.filterMatch {
+		markSkipped(ctx)
 		return storage.EmptySeriesSet()
 	}
 
+	markAsked(ctx)
 	return MapLabelsSeriesSet(c.API.Query(ctx, e.String(), ts), c.addLabels)
 }
 
@@ -283,9 +289,11 @@ func (c *AddLabelClient) QueryRange(ctx context.Context, query string, r v1.Rang
 		return storage.ErrSeriesSet(err)
 	}
 	if !filterVisitor.filterMatch {
+		markSkipped(ctx)
 		return storage.EmptySeriesSet()
 	}
 
+	markAsked(ctx)
 	return MapLabelsSeriesSet(c.API.QueryRange(ctx, e.String(), r), c.addLabels)
 }
 
@@ -316,9 +324,11 @@ func (c *AddLabelClient) Series(ctx context.Context, matches []string, startTime
 
 	// If no matchers remain, then we don't have anything -- so skip
 	if len(filteredMatches) == 0 {
+		markSkipped(ctx)
 		return nil, nil, nil
 	}
 
+	markAsked(ctx)
 	v, w, err := c.API.Series(ctx, filteredMatches, startTime, endTime)
 	if err != nil {
 		return nil, w, err
@@ -338,8 +348,10 @@ func (c *AddLabelClient) Series(ctx context.Context, matches []string, startTime
 func (c *AddLabelClient) GetValue(ctx context.Context, start, end time.Time, matchers []*labels.Matcher) storage.SeriesSet {
 	filteredMatchers, ok := FilterMatchers(c.Labels, matchers)
 	if !ok {
+		markSkipped(ctx)
 		return storage.EmptySeriesSet()
 	}
+	markAsked(ctx)
 	return MapLabelsSeriesSet(c.API.GetValue(ctx, start, end, filteredMatchers), c.addLabels)
 }
 

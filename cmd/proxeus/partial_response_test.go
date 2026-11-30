@@ -151,3 +151,32 @@ proxeus:
 		t.Fatalf("got %q, want the groups whose timeout is at least --query.timeout: equal, longer", got)
 	}
 }
+
+func unavailable(w http.ResponseWriter, _ *http.Request, _ <-chan struct{}) {
+	w.WriteHeader(http.StatusServiceUnavailable)
+}
+
+func TestPartialResponse_NoContributingGroupAnswered(t *testing.T) {
+	first := newTraceBackend(t, traceSample{job: "a", instance: "1"}, traceSample{job: "b", instance: "2"})
+	second := newBrokenBackend(t, unavailable)
+	h := newProxyHarness(t, fmt.Sprintf(partialConfig, first, "5s", second))
+
+	for _, endpoint := range []string{"/api/v1/query", "/api/v1/query_range"} {
+		t.Run(endpoint, func(t *testing.T) {
+			code, resp := serveAPI(t, h.handler, http.MethodGet, endpoint, traceForm(endpoint, `x{backend="second"}`))
+			if code == http.StatusOK || resp.Status != "error" {
+				t.Fatalf("status %d %q with %d results, want an error: only the failed group could hold the data", code, resp.Status, len(resp.Data.Result))
+			}
+
+			code, resp = serveAPI(t, h.handler, http.MethodGet, endpoint, traceForm(endpoint, "sum(x)"))
+			if code != http.StatusOK || len(resp.Data.Result) != 1 || len(resp.Warnings) != 1 {
+				t.Fatalf("sum(x): status %d, %d results, warnings %q; want 200, one result, one warning", code, len(resp.Data.Result), resp.Warnings)
+			}
+
+			code, resp = serveAPI(t, h.handler, http.MethodGet, endpoint, traceForm(endpoint, `x{backend="neither"}`))
+			if code != http.StatusOK || len(resp.Data.Result) != 0 {
+				t.Fatalf("x{backend=\"neither\"}: status %d with %d results, want an empty success", code, len(resp.Data.Result))
+			}
+		})
+	}
+}
