@@ -463,7 +463,8 @@ func (m *MultiAPI) LabelNames(ctx context.Context, matchers []string, startTime 
 // (e.g. lowest-ordinal-wins cross-group dedup) regardless of arrival order.
 // Warnings are unioned across all responses.
 func (m *MultiAPI) scatterMerge(ctx context.Context, op string, call func(context.Context, API) storage.SeriesSet) storage.SeriesSet {
-	childContext, childContextCancel := context.WithCancel(ctx)
+	dropName := isDropName(ctx)
+	childContext, childContextCancel := context.WithCancel(withoutDropName(ctx))
 	defer childContextCancel()
 
 	type chanResult struct {
@@ -479,6 +480,9 @@ func (m *MultiAPI) scatterMerge(ctx context.Context, op string, call func(contex
 		go func(i int, api API) {
 			start := time.Now()
 			ss := call(childContext, api)
+			if dropName {
+				ss = dropNameSeriesSet(ss)
+			}
 			took := time.Since(start)
 			status := "success"
 			if ss.Err() != nil {
