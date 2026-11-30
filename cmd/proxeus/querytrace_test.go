@@ -117,9 +117,7 @@ type traceHarness struct {
 }
 
 // newTraceHarness wires a real ProxyStorage over two HTTP backends with
-// overlapping data and serves it the way main does: the engine carries the
-// NodeReplacer, and the API handler has the stats renderer and the stats
-// wrapper in front of it. Both backends hold x{job="a",instance="1"}; the
+// overlapping data. Both backends hold x{job="a",instance="1"}; the
 // first has a hole in it that the second can fill, plus x{job="b"}; the second
 // also has x{job="c"}.
 func newTraceHarness(t *testing.T, exact bool) *traceHarness {
@@ -133,8 +131,16 @@ func newTraceHarness(t *testing.T, exact bool) *traceHarness {
 		traceSample{job: "c", instance: "3"},
 	)
 
+	return newProxyHarness(t, fmt.Sprintf(traceConfig, exact, first, second))
+}
+
+// newProxyHarness serves a real ProxyStorage loaded from cfgYAML the way main
+// does: the engine carries the NodeReplacer, and the API handler has the stats
+// renderer and the stats wrapper in front of it.
+func newProxyHarness(t *testing.T, cfgYAML string) *traceHarness {
+	t.Helper()
 	cfg := &proxyconfig.Config{}
-	if err := yaml.Unmarshal([]byte(fmt.Sprintf(traceConfig, exact, first, second)), cfg); err != nil {
+	if err := yaml.Unmarshal([]byte(cfgYAML), cfg); err != nil {
 		t.Fatal(err)
 	}
 	ps, err := proxystorage.NewProxyStorage(func(int64) int64 {

@@ -189,10 +189,10 @@ type Config struct {
 	// See https://github.com/jacksontj/promxy/issues/734.
 	AntiAffinityDynamic bool `yaml:"anti_affinity_dynamic,omitempty"`
 
-	// Timeout, if non-zero, specifies the amount of
-	// time to wait for a server's response headers after fully
-	// writing the request (including its body, if any). This
-	// time does not include the time to read the response body.
+	// Timeout, if non-zero, bounds every request to this group's backends,
+	// from sending it to reading the whole response body. A request it cuts
+	// off fails like an unreachable backend: a partial-response warning when
+	// cross_group_partial_response is on, a query error otherwise.
 	Timeout time.Duration `yaml:"timeout,omitempty"`
 
 	// MaxIdleConns, servergroup maximum number of idle connections to keep open.

@@ -548,10 +548,9 @@ func (s *ServerGroup) ApplyConfig(cfg *Config) error {
 		TLSClientConfig:     tlsConfig,
 		// 5 minutes is typically above the maximum sane scrape interval. So we can
 		// use keepalive for all configurations.
-		IdleConnTimeout:       cfg.IdleConnTimeout,
-		DialContext:           (&net.Dialer{Timeout: cfg.HTTPConfig.DialTimeout}).DialContext,
-		ResponseHeaderTimeout: cfg.Timeout,
-		ForceAttemptHTTP2:     httpCfg.EnableHTTP2,
+		IdleConnTimeout:   cfg.IdleConnTimeout,
+		DialContext:       (&net.Dialer{Timeout: cfg.HTTPConfig.DialTimeout}).DialContext,
+		ForceAttemptHTTP2: httpCfg.EnableHTTP2,
 	}
 	if httpCfg.EnableHTTP2 {
 		// Same dead-connection guard as prometheus/common (ReadIdleTimeout there).
@@ -665,40 +664,61 @@ func (s *ServerGroup) SingleBucket() bool {
 
 // GetValue loads the raw data for a given set of matchers in the time range
 func (s *ServerGroup) GetValue(ctx context.Context, start, end time.Time, matchers []*labels.Matcher) storage.SeriesSet {
-	return s.State().apiClient.GetValue(ctx, start, end, matchers)
+	return s.seriesSetWithTimeout(ctx, func(ctx context.Context) storage.SeriesSet {
+		return s.State().apiClient.GetValue(ctx, start, end, matchers)
+	})
 }
 
 // Query performs a query for the given time.
 func (s *ServerGroup) Query(ctx context.Context, query string, ts time.Time) storage.SeriesSet {
-	return s.State().apiClient.Query(ctx, query, ts)
+	return s.seriesSetWithTimeout(ctx, func(ctx context.Context) storage.SeriesSet {
+		return s.State().apiClient.Query(ctx, query, ts)
+	})
 }
 
 // QueryRange performs a query for the given range.
 func (s *ServerGroup) QueryRange(ctx context.Context, query string, r v1.Range) storage.SeriesSet {
-	return s.State().apiClient.QueryRange(ctx, query, r)
+	return s.seriesSetWithTimeout(ctx, func(ctx context.Context) storage.SeriesSet {
+		return s.State().apiClient.QueryRange(ctx, query, r)
+	})
 }
 
 // LabelValues performs a query for the values of the given label.
 func (s *ServerGroup) LabelValues(ctx context.Context, label string, matchers []string, startTime time.Time, endTime time.Time) (model.LabelValues, v1.Warnings, error) {
-	return s.State().apiClient.LabelValues(ctx, label, matchers, startTime, endTime)
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	v, w, err := s.State().apiClient.LabelValues(ctx, label, matchers, startTime, endTime)
+	return v, w, timeoutErr(ctx, err)
 }
 
 // LabelNames returns all the unique label names present in the block in sorted order.
 func (s *ServerGroup) LabelNames(ctx context.Context, matchers []string, startTime time.Time, endTime time.Time) ([]string, v1.Warnings, error) {
-	return s.State().apiClient.LabelNames(ctx, matchers, startTime, endTime)
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	v, w, err := s.State().apiClient.LabelNames(ctx, matchers, startTime, endTime)
+	return v, w, timeoutErr(ctx, err)
 }
 
 // Series finds series by label matchers.
 func (s *ServerGroup) Series(ctx context.Context, matches []string, startTime, endTime time.Time) ([]model.LabelSet, v1.Warnings, error) {
-	return s.State().apiClient.Series(ctx, matches, startTime, endTime)
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	v, w, err := s.State().apiClient.Series(ctx, matches, startTime, endTime)
+	return v, w, timeoutErr(ctx, err)
 }
 
 // Metadata returns metadata about metrics currently scraped by the metric name.
 func (s *ServerGroup) Metadata(ctx context.Context, metric, limit string) (map[string][]v1.Metadata, error) {
-	return s.State().apiClient.Metadata(ctx, metric, limit)
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	v, err := s.State().apiClient.Metadata(ctx, metric, limit)
+	return v, timeoutErr(ctx, err)
 }
 
 // QueryExemplars performs a query for exemplars by the given query and time range.
 func (s *ServerGroup) QueryExemplars(ctx context.Context, query string, startTime, endTime time.Time) ([]v1.ExemplarQueryResult, error) {
-	return s.State().apiClient.QueryExemplars(ctx, query, startTime, endTime)
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	v, err := s.State().apiClient.QueryExemplars(ctx, query, startTime, endTime)
+	return v, timeoutErr(ctx, err)
 }

@@ -1,0 +1,124 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+// partialConfig is two groups with partial response on: a healthy first group
+// and a second one whose backend is the test's to break.
+const partialConfig = `
+proxeus:
+  cross_group_dedup: true
+  cross_group_partial_response: true
+  server_groups:
+    - name: first
+      static_configs:
+        - targets: [%s]
+      labels:
+        backend: first
+    - name: second
+      timeout: %s
+      static_configs:
+        - targets: [%s]
+      labels:
+        backend: second
+`
+
+type partialResponse struct {
+	Status string `json:"status"`
+	Data   struct {
+		Result []struct {
+			Metric map[string]string `json:"metric"`
+			Value  []any             `json:"value"`
+		} `json:"result"`
+	} `json:"data"`
+	Error    string   `json:"error"`
+	Warnings []string `json:"warnings"`
+}
+
+// serveAPI sends form to the handler and decodes the reply, whatever its status.
+func serveAPI(t *testing.T, h http.Handler, method, target string, form url.Values) (int, partialResponse) {
+	t.Helper()
+	var req *http.Request
+	if method == http.MethodPost {
+		req = httptest.NewRequest(method, target, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	} else {
+		req = httptest.NewRequest(method, target+"?"+form.Encode(), nil)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var resp partialResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode %d %s: %v", rec.Code, rec.Body.String(), err)
+	}
+	return rec.Code, resp
+}
+
+// newBrokenBackend serves handler and releases it before the server closes.
+func newBrokenBackend(t *testing.T, handler func(w http.ResponseWriter, r *http.Request, release <-chan struct{})) string {
+	t.Helper()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler(w, r, release)
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	return strings.TrimPrefix(srv.URL, "http://")
+}
+
+func waitForRelease(r *http.Request, release <-chan struct{}) {
+	select {
+	case <-r.Context().Done():
+	case <-release:
+	}
+}
+
+func TestPartialTimeout_BrokenGroupBecomesWarning(t *testing.T) {
+	backends := map[string]func(http.ResponseWriter, *http.Request, <-chan struct{}){
+		"no_answer": func(_ http.ResponseWriter, r *http.Request, release <-chan struct{}) {
+			waitForRelease(r, release)
+		},
+		"stalled_body": func(w http.ResponseWriter, r *http.Request, release <-chan struct{}) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"success","data":`))
+			w.(http.Flusher).Flush()
+			waitForRelease(r, release)
+		},
+	}
+	for name, backend := range backends {
+		t.Run(name, func(t *testing.T) {
+			first := newTraceBackend(t,
+				traceSample{job: "a", instance: "1"},
+				traceSample{job: "b", instance: "2"},
+			)
+			second := newBrokenBackend(t, backend)
+			h := newProxyHarness(t, fmt.Sprintf(partialConfig, first, "300ms", second))
+
+			began := time.Now()
+			code, resp := serveAPI(t, h.handler, http.MethodGet, "/api/v1/query", traceForm("/api/v1/query", "sum(x)"))
+			took := time.Since(began)
+
+			if code != http.StatusOK {
+				t.Fatalf("status %d (%s), want 200 with a warning", code, resp.Error)
+			}
+			if took > 1500*time.Millisecond {
+				t.Fatalf("query took %s, want about the 300ms group timeout", took)
+			}
+			if len(resp.Data.Result) != 1 || resp.Data.Result[0].Value[1] != "2" {
+				t.Fatalf("result %+v, want sum(x)=2 from the first group", resp.Data.Result)
+			}
+			if len(resp.Warnings) != 1 || !strings.Contains(resp.Warnings[0], "group timeout 300ms exceeded") {
+				t.Fatalf("warnings %q, want one naming the group timeout", resp.Warnings)
+			}
+		})
+	}
+}
