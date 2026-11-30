@@ -588,6 +588,10 @@ func (r *nodeReplacer) replaceCall(n *parser.Call) (parser.Node, error) {
 		return nil, nil
 	}
 
+	if dropsMetricName(n) {
+		r.ctx = promclient.WithDropName(r.ctx)
+	}
+
 	// For all the Call's we actually will work on, we need to remove the offset
 	_ = r.removeOffset()
 
@@ -632,6 +636,47 @@ func (r *nodeReplacer) replaceCall(n *parser.Call) (parser.Node, error) {
 	}
 
 	return ret, nil
+}
+
+// dropsMetricName reports whether the local engine returns expr without a
+// metric name. A function drops it (the engine's DropName) unless it passes
+// its input's name through: last_over_time, sort, sort_desc, sort_by_label,
+// sort_by_label_desc, info, label_replace and label_join. Those take the answer
+// from their first argument, the label functions setting __name__ themselves
+// excepted. Aggregations are left alone: they carry no name unless grouped by
+// it, and every backend agrees.
+func dropsMetricName(expr parser.Expr) bool {
+	switch e := expr.(type) {
+	case *parser.ParenExpr:
+		return dropsMetricName(e.Expr)
+	case *parser.StepInvariantExpr:
+		return dropsMetricName(e.Expr)
+	case *parser.SubqueryExpr:
+		return dropsMetricName(e.Expr)
+	case *parser.UnaryExpr:
+		return e.Op == parser.SUB || dropsMetricName(e.Expr)
+	case *parser.BinaryExpr:
+		switch {
+		case e.ReturnBool || (!e.Op.IsComparisonOperator() && !e.Op.IsSetOperator()):
+			return true
+		case e.LHS.Type() == parser.ValueTypeVector:
+			return dropsMetricName(e.LHS)
+		default:
+			return dropsMetricName(e.RHS)
+		}
+	case *parser.Call:
+		switch e.Func.Name {
+		case "last_over_time", "sort", "sort_desc", "sort_by_label", "sort_by_label_desc", "info":
+			return dropsMetricName(e.Args[0])
+		case "label_replace", "label_join":
+			if dst, ok := e.Args[1].(*parser.StringLiteral); ok && dst.Val == model.MetricNameLabel {
+				return false
+			}
+			return dropsMetricName(e.Args[0])
+		}
+		return true
+	}
+	return false
 }
 
 // perSeriesFuncs are the calls each group can evaluate over its own series:

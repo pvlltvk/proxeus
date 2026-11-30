@@ -66,6 +66,8 @@ func testingAllocsPerNodeReplacer(t *testing.T, s *queryStatsSetup, ctx context.
 
 const (
 	baseAllocsPushedAggregate = 157
-	baseAllocsFallbackCall    = 148
-	baseAllocsExactFallback   = 26
+	// 148 on ac4c27b9, plus the 11 allocations of stripping the metric name from
+	// the two groups' results of a name-dropping call.
+	baseAllocsFallbackCall  = 159
+	baseAllocsExactFallback = 26
 )
