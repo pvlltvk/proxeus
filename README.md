@@ -160,6 +160,21 @@ config load). `export_max_rows_per_line` caps the samples one exported line carr
 a warning per failed backend. Correct for federating disjoint data, where a Thanos outage should not blank out
 VictoriaMetrics-sourced series. Off by default, since for HA replicas a silent partial answer is worse than an error.
 
+- A group's `timeout` bounds each request to its backends, from sending it to reading the whole body, so a hung or
+  stalled backend is dropped with a warning (`group timeout 30s exceeded`) instead of failing the query at
+  `--query.timeout`. With partial response on, a group without `timeout` gets 30s; `timeout: 0s` turns it off. A
+  timeout at or above `--query.timeout` logs a warning at load, since it can never fire first.
+- The query still fails when no group that could hold the data answered. A group whose `labels` or `label_filter`
+  rule the query out (`up{backend="thanos"}` for a VictoriaMetrics group labelled `backend: vm`) is not asked and does
+  not count as an answer, so a Thanos outage fails that query instead of returning an empty 200. If every group is
+  ruled out, the answer is an empty success.
+- Grafana and most rulers ignore warnings. A client that needs all or nothing sends `partial_response=false` (or `0`)
+  with query, query_range, series, labels, label values or metadata; `true` cannot turn partial response on when the
+  config has it off.
+- `proxeus_partial_responses_total{group}` counts requests answered without a group, once per request however many
+  backend calls the group failed. Alert on its rate: partial answers look healthy everywhere else. The metadata
+  endpoint cannot carry warnings, so there the counter is the only sign.
+
 ## Quickstart
 
 ```sh

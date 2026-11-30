@@ -329,6 +329,9 @@ config:
       #   server_groups:
       #   - static_configs:
       #     - targets: ['thanos-query:9090']
+      #     # Bounds each backend request, body included. With
+      #     # cross_group_partial_response a group without one gets 30s.
+      #     timeout: 30s
       #
       # or a kubernetes_sd_configs scoped to a namespace and a port. Set
       # configMap: <name> instead to keep the config out of Helm entirely.
