@@ -104,7 +104,7 @@ func ConfigFromBytes(configBytes []byte) (*Config, error) {
 		PromConfig:    config.DefaultConfig,
 		ProxeusConfig: DefaultProxeusConfig,
 	}
-	if err := yaml.Unmarshal(configBytes, cfg); err != nil {
+	if err := yaml.UnmarshalStrict(configBytes, cfg); err != nil {
 		return nil, fmt.Errorf("error unmarshaling config: %w", err)
 	}
 

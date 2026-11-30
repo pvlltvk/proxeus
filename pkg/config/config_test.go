@@ -282,3 +282,147 @@ func TestProxeusConfigValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigFromBytesRejectsUnknownKeys(t *testing.T) {
+	const group = "proxeus:\n  server_groups:\n    - static_configs: [{targets: [a:9090]}]\n"
+	for _, tc := range []struct {
+		name string
+		yaml string
+		key  string
+	}{
+		{"proxeus level typo", "proxeus:\n  cross_group_dedup_ignore_label: [x]\n", "cross_group_dedup_ignore_label"},
+		{"proxeus level typo dedupe", "proxeus:\n  cross_group_dedupe: true\n", "cross_group_dedupe"},
+		{"wrong exact key", "proxeus:\n  cross_group_dedup: true\n  cross_group_exact_aggregates: true\n", "cross_group_exact_aggregates"},
+		{"server group typo", group + "      inject_matcher: ['a=\"b\"']\n", "inject_matcher"},
+		{"label filter typo", group + "      lable_filter: {}\n", "lable_filter"},
+		{"label filter inner", group + "      label_filter: {dynamic_label: [job]}\n", "dynamic_label"},
+		{"dialect typo", group + "      thanos: {dedupe: true}\n", "dedupe"},
+		{"http client typo", group + "      http_client: {dial_timout: 1s}\n", "dial_timout"},
+		{"auth typo", "proxeus:\n  auth:\n    basic:\n      users: {alice: $2y$10$UQbOpk92taKqc36tKQ/Cv.Cv/fKbm8FVspC6xGVg8GaGmSp.lYOcW}\n    exempt_path: [/x]\n", "exempt_path"},
+		{"global typo", "global:\n  evaluation_intervall: 15s\n", "evaluation_intervall"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ConfigFromBytes([]byte(tc.yaml))
+			if err == nil {
+				t.Fatal("unknown key was accepted")
+			}
+			if !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("error does not name %q: %v", tc.key, err)
+			}
+		})
+	}
+}
+
+func TestConfigFromBytesAcceptsEveryOption(t *testing.T) {
+	const full = `
+global:
+  scrape_interval: 1m
+  evaluation_interval: 15s
+tls_server_config:
+  cert_file: server.crt
+  key_file: server.key
+proxeus:
+  cross_group_dedup: true
+  cross_group_exact: true
+  cross_group_dedup_metadata: true
+  cross_group_partial_response: true
+  cross_group_dedup_ignore_labels: [receive_replica, tenant_id]
+  cross_group_dedup_fill_gaps: true
+  cross_group_dedup_gap: 30s
+  auth:
+    exempt_paths: [/-/healthy]
+    basic:
+      users:
+        alice: $2y$10$UQbOpk92taKqc36tKQ/Cv.Cv/fKbm8FVspC6xGVg8GaGmSp.lYOcW
+    oidc:
+      issuer_url: http://dex.example/dex
+      client_id: proxeus
+      username_claim: email
+      groups_claim: groups
+      skip_issuer_verification: false
+    trusted_header:
+      user_header: X-Forwarded-User
+      groups_header: X-Forwarded-Groups
+      trusted_proxies: [10.0.0.0/8]
+    authorization:
+      allowed_users: [alice]
+      allowed_groups: [authors]
+      routes:
+        - path_prefix: /mcp
+          allowed_users: [alice]
+          allowed_groups: [authors]
+  server_groups:
+    - name: thanos
+      backend_type: thanos
+      static_configs:
+        - targets: [thanos:9090]
+      labels: {backend: thanos}
+      remote_read: true
+      remote_read_path: /api/v1/read
+      scheme: http
+      path_prefix: /thanos
+      query_params: {a: b}
+      http_headers: {X-Scope: tenant}
+      http_client:
+        dial_timeout: 5s
+        follow_redirects: true
+      relabel_configs:
+        - target_label: x
+          replacement: y
+      metrics_relabel_configs:
+        - source_label: a
+          target_label: b
+          action: replace
+      thanos:
+        dedup: true
+        partial_response: false
+        max_source_resolution: 5m
+        replica_labels: [replica]
+      native_histogram:
+        metadata_refresh: 5m
+        allow_lossy: true
+      anti_affinity: 10s
+      anti_affinity_dynamic: true
+      timeout: 1m
+      max_idle_conns: 10
+      max_idle_conns_per_host: 5
+      idle_conn_timeout: 30s
+      ignore_error: true
+      downgrade_error: false
+      relative_time_range:
+        start: -24h
+        end: 0s
+        truncate: true
+      label_filter:
+        dynamic_labels: [job]
+        sync_interval: 5m
+        static_labels_include: {instance: [i1]}
+        static_labels_exclude: {__name__: [up]}
+      inject_matchers: ['cluster="A"']
+      prefer_max: true
+      align_query_range_with_step: true
+    - name: vm
+      backend_type: victoriametrics
+      static_configs:
+        - targets: [vm:8428]
+      labels: {backend: vm}
+      absolute_time_range:
+        start: 2024-01-01T00:00:00Z
+        end: 2025-01-01T00:00:00Z
+      victoriametrics:
+        nocache: true
+        extra_filters: ['{job="a"}']
+        max_lookback: 5m
+        deny_partial_response: true
+    - name: mimir
+      backend_type: mimir
+      static_configs:
+        - targets: [mimir:8080]
+      labels: {backend: mimir}
+      mimir:
+        tenant: t1
+`
+	if _, err := ConfigFromBytes([]byte(full)); err != nil {
+		t.Fatalf("config exercising every option was rejected: %v", err)
+	}
+}
