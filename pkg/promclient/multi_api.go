@@ -233,22 +233,23 @@ func (m *MultiAPI) isolateFingerprints() {
 // so we never abort early; otherwise we abort as soon as a fingerprint bucket
 // can no longer reach requiredCount. A query budget breach always aborts: it
 // says nothing about the backend, and what the others returned is not an answer.
-func (m *MultiAPI) abortOnError(err error, ls model.Fingerprint, outstanding, success map[model.Fingerprint]int) bool {
+func (m *MultiAPI) abortOnError(err error, partial bool, ls model.Fingerprint, outstanding, success map[model.Fingerprint]int) bool {
 	if querybudget.Exceeded(err) {
 		return true
 	}
-	if m.partialResponse {
+	if partial {
 		return false
 	}
 	return (outstanding[ls] + success[ls]) < m.requiredCount
 }
 
 // missingRequired reports the final-check failure. In partial-response mode the
-// fan-out succeeds as long as at least one backend responded (callers surface a
-// warning for the rest); otherwise every bucket must reach requiredCount.
-func (m *MultiAPI) missingRequired(outstanding, success map[model.Fingerprint]int) bool {
-	if m.partialResponse {
-		return len(success) == 0
+// fan-out fails only when a backend failed and none of the backends that
+// answered could hold the data (callers surface a warning for the rest);
+// otherwise every bucket must reach requiredCount.
+func (m *MultiAPI) missingRequired(partial bool, outstanding, success map[model.Fingerprint]int, contributed int, failed bool) bool {
+	if partial {
+		return failed && contributed == 0
 	}
 	for k := range outstanding {
 		if success[k] < m.requiredCount {
@@ -256,6 +257,35 @@ func (m *MultiAPI) missingRequired(outstanding, success map[model.Fingerprint]in
 		}
 	}
 	return false
+}
+
+// partialFor reports whether partial response applies to this call: the
+// fan-out allows it and the request did not opt out with partial_response=false.
+func (m *MultiAPI) partialFor(ctx context.Context) (bool, *PartialRequest) {
+	pr := partialRequestFrom(ctx)
+	return m.partialResponse && !pr.isStrict(), pr
+}
+
+// contributions gives each backend of a partial-response fan-out a mark for
+// its call to set; nil outside partial-response mode, where it is not read.
+func (m *MultiAPI) contributions(partial bool) []contribution {
+	if !partial {
+		return nil
+	}
+	return make([]contribution, len(m.apis))
+}
+
+// backendContext is the context backend i's call runs under.
+func backendContext(ctx context.Context, contribs []contribution, i int) context.Context {
+	if contribs == nil {
+		return ctx
+	}
+	return withContribution(ctx, &contribs[i])
+}
+
+// contributes reports whether backend i's success counts as an answer.
+func contributes(contribs []contribution, i int) bool {
+	return contribs == nil || contribs[i].contributes()
 }
 
 // fetchError frames a fan-out that came back empty, except when the reason is
@@ -326,6 +356,8 @@ func scatterGather[T any](
 	}
 
 	resultChan := make(chan rawResult, len(m.apis))
+	partial, pr := m.partialFor(ctx)
+	contribs := m.contributions(partial)
 	outstanding := make(map[model.Fingerprint]int) // fingerprint -> outstanding
 	for i := range m.apis {
 		outstanding[m.apiFingerprints[i]]++
@@ -334,7 +366,7 @@ func scatterGather[T any](
 	for i, api := range m.apis {
 		go func(i int, api API) {
 			start := time.Now()
-			value, w, err := call(childContext, api)
+			value, w, err := call(backendContext(childContext, contribs, i), api)
 			took := time.Since(start)
 			if err != nil {
 				m.recordMetric(i, apiName, "error", took.Seconds())
@@ -355,16 +387,21 @@ func scatterGather[T any](
 	successMap := make(map[model.Fingerprint]int) // fingerprint -> success
 	results := make([]gathered[T], 0, len(m.apis))
 	var lastError error
+	var failedOrdinals []int
+	contributed := 0
 
 	for range m.apis {
 		select {
 		case <-ctx.Done():
 			// Caller deadline/cancel fired. In partial-response mode, keep what
 			// already succeeded rather than discarding it; otherwise honor it.
-			if m.partialResponse && len(results) > 0 {
+			if partial && contributed > 0 {
 				warnings.AddWarnings(v1.Warnings{fmt.Sprintf(
 					"partial_response: %s returning %d/%d backends after cancellation: %s",
 					apiName, len(results), len(m.apis), ctx.Err())})
+				for _, i := range failedOrdinals {
+					pr.recordFailed(i)
+				}
 				sortGathered(results)
 				return results, warnings, nil
 			}
@@ -374,22 +411,31 @@ func scatterGather[T any](
 			warnings.AddWarnings(ret.warnings)
 			outstanding[ret.ls]--
 			if ret.err != nil {
-				if m.abortOnError(ret.err, ret.ls, outstanding, successMap) {
+				if m.abortOnError(ret.err, partial, ret.ls, outstanding, successMap) {
 					return nil, warnings, ret.err
 				}
-				if m.partialResponse {
+				if partial {
 					warnings.AddWarnings(partialWarning(ret.ordinal, ret.err))
+					failedOrdinals = append(failedOrdinals, ret.ordinal)
 				}
 				lastError = ret.err
 				continue
 			}
 			successMap[ret.ls]++
+			if contributes(contribs, ret.ordinal) {
+				contributed++
+			}
 			results = append(results, gathered[T]{value: ret.value, ordinal: ret.ordinal})
 		}
 	}
 
-	if m.missingRequired(outstanding, successMap) {
+	if m.missingRequired(partial, outstanding, successMap, contributed, lastError != nil) {
 		return nil, warnings, fetchError(lastError)
+	}
+	// Only a fan-out that answered dropped its failed groups; one that failed
+	// dropped nothing.
+	for _, i := range failedOrdinals {
+		pr.recordFailed(i)
 	}
 
 	sortGathered(results)
@@ -457,7 +503,7 @@ func (m *MultiAPI) LabelNames(ctx context.Context, matchers []string, startTime 
 }
 
 // scatterMerge fans `call` out across all members, applies the
-// success/requiredCount HA logic (relaxed when m.partialResponse is set), and
+// success/requiredCount HA logic (relaxed in partial-response mode), and
 // merges the successful SeriesSets via m.seriesSetMergeFn. Each result is
 // tagged with its source ordinal so the merge hook can fold deterministically
 // (e.g. lowest-ordinal-wins cross-group dedup) regardless of arrival order.
@@ -473,13 +519,15 @@ func (m *MultiAPI) scatterMerge(ctx context.Context, op string, call func(contex
 		ordinal int
 	}
 	resultChan := make(chan chanResult, len(m.apis))
+	partial, pr := m.partialFor(ctx)
+	contribs := m.contributions(partial)
 	outstandingRequests := make(map[model.Fingerprint]int)
 
 	for i, api := range m.apis {
 		outstandingRequests[m.apiFingerprints[i]]++
 		go func(i int, api API) {
 			start := time.Now()
-			ss := call(childContext, api)
+			ss := call(backendContext(childContext, contribs, i), api)
 			if dropName {
 				ss = dropNameSeriesSet(ss)
 			}
@@ -496,15 +544,20 @@ func (m *MultiAPI) scatterMerge(ctx context.Context, op string, call func(contex
 	var sets []ordinalSeriesSet
 	var warnings annotations.Annotations
 	var lastError error
+	var failedOrdinals []int
+	contributed := 0
 	successMap := make(map[model.Fingerprint]int)
 	for range m.apis {
 		select {
 		case <-ctx.Done():
 			// Caller deadline/cancel fired. In partial-response mode, keep what
 			// already succeeded rather than discarding it; otherwise honor it.
-			if m.partialResponse && len(sets) > 0 {
+			if partial && contributed > 0 {
 				warnings.Add(fmt.Errorf("partial_response: %s returning %d/%d backends after cancellation: %w",
 					op, len(sets), len(m.apis), ctx.Err()))
+				for _, i := range failedOrdinals {
+					pr.recordFailed(i)
+				}
 				sortOrdinalSeriesSets(sets)
 				return WithWarnings(m.seriesSetMergeFn(ctx, sets), warnings)
 			}
@@ -514,22 +567,29 @@ func (m *MultiAPI) scatterMerge(ctx context.Context, op string, call func(contex
 			outstandingRequests[ret.ls]--
 			warnings = MergeAnnotations(warnings, ret.ss.Warnings())
 			if err := NormalizePromError(ret.ss.Err()); err != nil {
-				if m.abortOnError(err, ret.ls, outstandingRequests, successMap) {
+				if m.abortOnError(err, partial, ret.ls, outstandingRequests, successMap) {
 					return promapi.NewSeriesSet(nil, warnings, err)
 				}
-				if m.partialResponse {
+				if partial {
 					warnings.Add(partialResponseErr(ret.ordinal, err))
+					failedOrdinals = append(failedOrdinals, ret.ordinal)
 				}
 				lastError = err
 			} else {
 				successMap[ret.ls]++
+				if contributes(contribs, ret.ordinal) {
+					contributed++
+				}
 				sets = append(sets, ordinalSeriesSet{ordinal: ret.ordinal, ss: ret.ss})
 			}
 		}
 	}
 
-	if m.missingRequired(outstandingRequests, successMap) {
+	if m.missingRequired(partial, outstandingRequests, successMap, contributed, lastError != nil) {
 		return promapi.NewSeriesSet(nil, warnings, fetchError(lastError))
+	}
+	for _, i := range failedOrdinals {
+		pr.recordFailed(i)
 	}
 
 	sortOrdinalSeriesSets(sets)

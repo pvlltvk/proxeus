@@ -117,9 +117,7 @@ type traceHarness struct {
 }
 
 // newTraceHarness wires a real ProxyStorage over two HTTP backends with
-// overlapping data and serves it the way main does: the engine carries the
-// NodeReplacer, and the API handler has the stats renderer and the stats
-// wrapper in front of it. Both backends hold x{job="a",instance="1"}; the
+// overlapping data. Both backends hold x{job="a",instance="1"}; the
 // first has a hole in it that the second can fill, plus x{job="b"}; the second
 // also has x{job="c"}.
 func newTraceHarness(t *testing.T, exact bool) *traceHarness {
@@ -133,8 +131,16 @@ func newTraceHarness(t *testing.T, exact bool) *traceHarness {
 		traceSample{job: "c", instance: "3"},
 	)
 
+	return newProxyHarness(t, fmt.Sprintf(traceConfig, exact, first, second))
+}
+
+// newProxyHarness serves a real ProxyStorage loaded from cfgYAML the way main
+// does: the engine carries the NodeReplacer, and the API handler has the stats
+// renderer and the stats and partial-response wrappers in front of it.
+func newProxyHarness(t *testing.T, cfgYAML string) *traceHarness {
+	t.Helper()
 	cfg := &proxyconfig.Config{}
-	if err := yaml.Unmarshal([]byte(fmt.Sprintf(traceConfig, exact, first, second)), cfg); err != nil {
+	if err := yaml.Unmarshal([]byte(cfgYAML), cfg); err != nil {
 		t.Fatal(err)
 	}
 	ps, err := proxystorage.NewProxyStorage(func(int64) int64 {
@@ -179,10 +185,24 @@ func newTraceHarness(t *testing.T, exact bool) *traceHarness {
 	})
 	h.SetReady(web.Ready)
 	return &traceHarness{
-		handler: withQueryStats(h.HTTPHandler(), "/", queryStatsGroups(ps)),
+		handler: harnessRoutes(h.HTTPHandler(), ps),
 		engine:  engine,
 		ps:      ps,
 	}
+}
+
+// harnessRoutes routes the way main does for the endpoints the tests use:
+// metadata goes to proxeus' own handler, everything else to the Prometheus API.
+func harnessRoutes(api http.Handler, ps *proxystorage.ProxyStorage) http.Handler {
+	promHandler := withPartialResponse(withQueryStats(api, "/", queryStatsGroups(ps)), "/", ps)
+	metadata := withPartialResponse(http.HandlerFunc(ps.MetadataHandler), "/", ps)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/metadata" {
+			metadata.ServeHTTP(w, r)
+			return
+		}
+		promHandler.ServeHTTP(w, r)
+	})
 }
 
 func traceForm(endpoint, query string, extra ...string) url.Values {

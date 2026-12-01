@@ -205,6 +205,7 @@ func (c *LabelFilterClient) Query(ctx context.Context, query string, ts time.Tim
 	}
 	if !filterVisitor.filterMatch {
 		filteredCount.WithLabelValues("Query").Inc()
+		markSkipped(ctx)
 		return storage.EmptySeriesSet()
 	}
 
@@ -225,6 +226,7 @@ func (c *LabelFilterClient) QueryRange(ctx context.Context, query string, r v1.R
 	}
 	if !filterVisitor.filterMatch {
 		filteredCount.WithLabelValues("QueryRange").Inc()
+		markSkipped(ctx)
 		return storage.EmptySeriesSet()
 	}
 
@@ -242,6 +244,7 @@ func (c *LabelFilterClient) Series(ctx context.Context, matches []string, startT
 		for _, matcher := range matchers {
 			if !FilterLabelMatchers(c.LabelFilter(), matcher) {
 				filteredCount.WithLabelValues("Series").Inc()
+				markSkipped(ctx)
 				return nil, nil, nil
 			}
 		}
@@ -255,6 +258,7 @@ func (c *LabelFilterClient) GetValue(ctx context.Context, start, end time.Time, 
 	for _, matcher := range matchers {
 		if !FilterLabelMatchers(c.LabelFilter(), matcher) {
 			filteredCount.WithLabelValues("GetValue").Inc()
+			markSkipped(ctx)
 			return storage.EmptySeriesSet()
 		}
 	}
@@ -269,6 +273,7 @@ func (c *LabelFilterClient) Metadata(ctx context.Context, metric, limit string) 
 	}
 	if !FilterLabelMatchers(c.LabelFilter(), matcher) {
 		filteredCount.WithLabelValues("Metadata").Inc()
+		markSkipped(ctx)
 		return nil, nil
 	}
 	return c.API.Metadata(ctx, metric, limit)
@@ -305,6 +310,7 @@ func (c *LabelFilterClient) QueryExemplars(ctx context.Context, query string, st
 		}
 	}
 	filteredCount.WithLabelValues("QueryExemplars").Inc()
+	markSkipped(ctx)
 	return nil, nil
 }
 
