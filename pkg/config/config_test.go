@@ -195,6 +195,8 @@ func TestConfigFromBytesOverlapProbe(t *testing.T) {
 	for _, tc := range []struct{ name, block string }{
 		{"unparsable selector", "    selector: 'up{'\n"},
 		{"not a vector selector", "    selector: 'sum(up)'\n"},
+		{"range selector", "    selector: 'up[5m]'\n"},
+		{"only empty-matching matchers", "    selector: '{job=~\".*\"}'\n"},
 		{"empty by", "    by: []\n"},
 		{"empty label in by", "    by: [job, '']\n"},
 		{"negative interval", "    interval: -1m\n"},
