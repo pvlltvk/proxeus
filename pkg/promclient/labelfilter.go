@@ -276,6 +276,7 @@ func (c *LabelFilterClient) Metadata(ctx context.Context, metric, limit string) 
 		markSkipped(ctx)
 		return nil, nil
 	}
+	markAsked(ctx)
 	return c.API.Metadata(ctx, metric, limit)
 }
 

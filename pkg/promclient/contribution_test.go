@@ -231,3 +231,33 @@ func TestContribution_LabelFilterSkipDoesNotCount(t *testing.T) {
 		})
 	}
 }
+
+// Metadata reaches a target past label_filter without going through
+// AddLabelClient, so label_filter itself marks the target asked: a group with
+// one filtered and one answering target speaks for the metric.
+func TestContribution_MetadataPastLabelFilterContributes(t *testing.T) {
+	target := func(metric string) API {
+		c, err := NewLabelFilterClient(context.Background(), &contribStub{}, &LabelFilterConfig{
+			StaticLabelsInclude: map[string][]string{"__name__": {metric}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	vm, err := NewMultiAPI([]API{
+		&AddLabelClient{API: target("up"), Labels: model.LabelSet{"backend": "vm", "az": "1"}},
+		&AddLabelClient{API: target("node_load1"), Labels: model.LabelSet{"backend": "vm", "az": "2"}},
+	}, 0, false, nil, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := contribMulti(t, withGroupLabel(&contribStub{err: errors.New("thanos down")}, "thanos"), vm)
+	got, err := m.Metadata(context.Background(), "node_load1", "")
+	if err != nil {
+		t.Fatalf("Metadata: %v, want vm's answer", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %v, want vm's answer", got)
+	}
+}
