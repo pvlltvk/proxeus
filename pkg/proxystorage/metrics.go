@@ -23,7 +23,7 @@ import (
 var crossGroupDedupCollisions = promauto.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "proxeus_cross_group_dedup_collisions_total",
-		Help: "Number of cross-server_group series collisions resolved by ordinal tie-break.",
+		Help: "Number of cross-server_group series collisions resolved by ordinal tie-break. Raw series only: pushed-down aggregations union per-group partials, so overlap there never counts here; see proxeus_cross_group_overlap_targets.",
 	},
 	[]string{"winner", "loser"},
 )

@@ -38,7 +38,8 @@ raw series. This is why proxeus depends on a patched PromQL engine (see [Prometh
 
 **Cross-group dedup.** With `cross_group_dedup: true`, series that are identical modulo each group's external `labels`
 collapse to one. Ties break on `server_groups[]` order — lowest index wins — so results are deterministic rather than
-racy. Collisions are counted in `proxeus_cross_group_dedup_collisions_total`.
+racy. Collisions are counted in `proxeus_cross_group_dedup_collisions_total` — for raw series only: overlap inside a
+pushed-down aggregation never shows there (see the overlap probe under *Known overlap*).
 
 > **Identity rule:** two series from different `server_groups` are the same series if their labels match once you
 > remove the union of every group's own `labels:` keys; `__name__` is part of the identity. Real backends stamp labels of their own on top
@@ -108,6 +109,21 @@ racy. Collisions are counted in `proxeus_cross_group_dedup_collisions_total`.
 > ```
 >
 > The excluded copy can no longer fill gaps in the one you kept.
+>
+> Overlap you didn't list stays invisible in query results, so proxeus looks for it. With dedup on and more than one
+> group, it runs `count by (job, instance) (up)` on each group at startup and every 5 minutes. The query goes through
+> the group's own `inject_matchers` and `label_filter`, so carved-out targets don't count.
+> `proxeus_cross_group_overlap_targets{group_a,group_b}` is the number of targets both groups of a pair still hold and
+> should be 0. A non-zero pair is also logged with up to 10 example targets. A group whose probe fails keeps its last
+> answer and increments `proxeus_cross_group_overlap_probe_failures_total{group}`.
+>
+> ```yaml
+> proxeus:
+>   cross_group_overlap_probe:
+>     interval: 5m            # 0s turns the probe off
+>     selector: up            # any metric selector
+>     by: [job, instance]     # the labels that name one target
+> ```
 >
 > Keep a classic histogram whole: `histogram_quantile` and `histogram_fraction` are pushed down per group, so all
 > `_bucket` series of one histogram must live in the same group. Don't split buckets across groups (by `le` in
