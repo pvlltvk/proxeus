@@ -23,9 +23,30 @@ import (
 var crossGroupDedupCollisions = promauto.NewCounterVec(
 	prometheus.CounterOpts{
 		Name: "proxeus_cross_group_dedup_collisions_total",
-		Help: "Number of cross-server_group series collisions resolved by ordinal tie-break.",
+		Help: "Number of cross-server_group series collisions resolved by ordinal tie-break. Raw series only: pushed-down aggregations union per-group partials, so overlap there never counts here; see proxeus_cross_group_overlap_targets.",
 	},
 	[]string{"winner", "loser"},
+)
+
+// crossGroupOverlapTargets is the number of targets (label sets of the overlap
+// probe's `by` labels) both server_groups of a pair held at the probe's last
+// answer from each. group_a is the lower-ordinal group.
+var crossGroupOverlapTargets = promauto.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Name: "proxeus_cross_group_overlap_targets",
+		Help: "Targets two server_groups both hold after inject_matchers carve-outs, from the cross_group_overlap_probe; pushed-down aggregations count each of them twice.",
+	},
+	[]string{"group_a", "group_b"},
+)
+
+// crossGroupOverlapProbeFailures counts overlap probe queries a server_group
+// failed; the group's last answer stays in use.
+var crossGroupOverlapProbeFailures = promauto.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "proxeus_cross_group_overlap_probe_failures_total",
+		Help: "Number of cross_group_overlap_probe queries a server_group failed.",
+	},
+	[]string{"group"},
 )
 
 // pushdownNodes counts the NodeReplacer decisions proxeus makes while

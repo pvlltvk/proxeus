@@ -9,6 +9,7 @@ import (
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/exporter-toolkit/web"
 	"github.com/prometheus/prometheus/config"
+	"github.com/prometheus/prometheus/promql/parser"
 	yaml "gopkg.in/yaml.v2"
 
 	"github.com/pvlltvk/proxeus/pkg/auth"
@@ -17,7 +18,17 @@ import (
 
 // DefaultProxeusConfig is the default proxeus config that the config file
 // is loaded into
-var DefaultProxeusConfig = ProxeusConfig{CrossGroupDedupFillGaps: true}
+var DefaultProxeusConfig = ProxeusConfig{
+	CrossGroupDedupFillGaps: true,
+	CrossGroupOverlapProbe:  DefaultOverlapProbeConfig,
+}
+
+// DefaultOverlapProbeConfig counts the scrape targets two groups share.
+var DefaultOverlapProbeConfig = OverlapProbeConfig{
+	Interval: 5 * time.Minute,
+	Selector: "up",
+	By:       []string{"job", "instance"},
+}
 
 // ValidateUniqueServerGroupLabels ensures that every server_group carries a
 // non-empty labels set and that no two groups share the same label fingerprint.
@@ -236,6 +247,58 @@ type ProxeusConfig struct {
 	// CrossGroupDedupGap is the sample interval that counts as a gap; 0 derives
 	// it from the winner's own sample spacing. Requires CrossGroupDedupFillGaps.
 	CrossGroupDedupGap time.Duration `yaml:"cross_group_dedup_gap"`
+
+	// CrossGroupOverlapProbe periodically counts the targets that two
+	// server_groups both still hold after inject_matchers carve-outs. Such
+	// overlap is deduped in raw selectors but counted twice in pushed-down
+	// aggregations, and no query shows it. Runs only with CrossGroupDedup and
+	// more than one server_group.
+	CrossGroupOverlapProbe OverlapProbeConfig `yaml:"cross_group_overlap_probe"`
+}
+
+// OverlapProbeConfig configures the cross-group overlap probe: every Interval
+// it runs `count by (<By>) (<Selector>)` on each server_group and compares the
+// label sets between groups. Interval 0 turns it off.
+type OverlapProbeConfig struct {
+	Interval time.Duration `yaml:"interval"`
+	Selector string        `yaml:"selector"`
+	By       []string      `yaml:"by"`
+}
+
+// UnmarshalYAML fills the keys the block leaves out from
+// DefaultOverlapProbeConfig and validates the result.
+func (c *OverlapProbeConfig) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	*c = DefaultOverlapProbeConfig
+	type plain OverlapProbeConfig
+	if err := unmarshal((*plain)(c)); err != nil {
+		return err
+	}
+	if c.Interval < 0 {
+		return fmt.Errorf("cross_group_overlap_probe.interval: must not be negative")
+	}
+	if _, err := parser.ParseMetricSelector(c.Selector); err != nil {
+		return fmt.Errorf("cross_group_overlap_probe.selector: %w", err)
+	}
+	if len(c.By) == 0 {
+		return fmt.Errorf("cross_group_overlap_probe.by: needs at least one label")
+	}
+	for _, l := range c.By {
+		if !model.LabelName(l).IsValid() {
+			return fmt.Errorf("cross_group_overlap_probe.by: %q is not a valid label name", l)
+		}
+	}
+	return nil
+}
+
+// Query is the PromQL the probe runs on each server_group. It is built from
+// the AST so label names that need quoting get it. Selector was validated at
+// load; an unparsable one yields "".
+func (c OverlapProbeConfig) Query() string {
+	sel, err := parser.ParseExpr(c.Selector)
+	if err != nil {
+		return ""
+	}
+	return (&parser.AggregateExpr{Op: parser.COUNT, Grouping: c.By, Expr: sel}).String()
 }
 
 // Validate checks the cross-group flag dependencies. CrossGroupDedupMetadata,

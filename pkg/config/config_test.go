@@ -156,6 +156,72 @@ proxeus:
 	}
 }
 
+func TestConfigFromBytesOverlapProbe(t *testing.T) {
+	const dedup = "proxeus:\n  cross_group_dedup: true\n"
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want OverlapProbeConfig
+	}{
+		{"defaults", dedup, OverlapProbeConfig{Interval: 5 * time.Minute, Selector: "up", By: []string{"job", "instance"}}},
+		{
+			"override",
+			dedup + "  cross_group_overlap_probe:\n    interval: 1m\n    selector: 'up{job!=\"\"}'\n    by: [job]\n",
+			OverlapProbeConfig{Interval: time.Minute, Selector: `up{job!=""}`, By: []string{"job"}},
+		},
+		{
+			"interval only keeps the other defaults",
+			dedup + "  cross_group_overlap_probe:\n    interval: 30s\n",
+			OverlapProbeConfig{Interval: 30 * time.Second, Selector: "up", By: []string{"job", "instance"}},
+		},
+		{
+			"zero interval disables",
+			dedup + "  cross_group_overlap_probe:\n    interval: 0s\n",
+			OverlapProbeConfig{Interval: 0, Selector: "up", By: []string{"job", "instance"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := ConfigFromBytes([]byte(tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := cfg.CrossGroupOverlapProbe
+			if got.Interval != tc.want.Interval || got.Selector != tc.want.Selector || strings.Join(got.By, ",") != strings.Join(tc.want.By, ",") {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+
+	for _, tc := range []struct{ name, block string }{
+		{"unparsable selector", "    selector: 'up{'\n"},
+		{"not a vector selector", "    selector: 'sum(up)'\n"},
+		{"empty by", "    by: []\n"},
+		{"empty label in by", "    by: [job, '']\n"},
+		{"negative interval", "    interval: -1m\n"},
+		{"unknown key", "    intervall: 1m\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ConfigFromBytes([]byte(dedup + "  cross_group_overlap_probe:\n" + tc.block)); err == nil {
+				t.Fatal("accepted")
+			}
+		})
+	}
+}
+
+func TestOverlapProbeQuery(t *testing.T) {
+	for _, tc := range []struct {
+		cfg  OverlapProbeConfig
+		want string
+	}{
+		{DefaultOverlapProbeConfig, `count by (job, instance) (up)`},
+		{OverlapProbeConfig{Selector: `up{job!=""}`, By: []string{"job", "not-a-label"}}, `count by (job, "not-a-label") (up{job!=""})`},
+	} {
+		if got := tc.cfg.Query(); got != tc.want {
+			t.Errorf("got %s, want %s", got, tc.want)
+		}
+	}
+}
+
 func TestConfigFromBytesRejectsWriteSide(t *testing.T) {
 	for _, raw := range []string{
 		"rule_files: ['*.rules']\n",
@@ -362,6 +428,10 @@ proxeus:
   cross_group_dedup_ignore_labels: [receive_replica, tenant_id]
   cross_group_dedup_fill_gaps: true
   cross_group_dedup_gap: 30s
+  cross_group_overlap_probe:
+    interval: 1m
+    selector: up
+    by: [job, instance]
   auth:
     exempt_paths: [/-/healthy]
     basic:
