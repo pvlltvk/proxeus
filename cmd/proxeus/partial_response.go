@@ -32,11 +32,27 @@ func withPartialResponse(next http.Handler, routePrefix string, ps *proxystorage
 		}
 		v := r.FormValue("partial_response")
 		pr := promclient.NewPartialRequest(v == "false" || v == "0", len(cfg.ServerGroups))
-		next.ServeHTTP(w, r.WithContext(promclient.WithPartialRequest(r.Context(), pr)))
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r.WithContext(promclient.WithPartialRequest(r.Context(), pr)))
+		// One part of a query can drop a group and another part still fail
+		// the whole request: only an answer counts as a partial one.
+		if sw.status >= http.StatusMultipleChoices {
+			return
+		}
 		for _, i := range pr.Failed() {
 			partialResponses.WithLabelValues(cfg.ServerGroups[i].Name).Inc()
 		}
 	})
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
 }
 
 // partialResponsePaths matches the endpoints under routePrefix that

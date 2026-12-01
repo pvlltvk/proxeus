@@ -102,3 +102,22 @@ func TestValidateUniqueServerGroupLabels(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateUniqueServerGroupNames(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		groups  []*servergroup.Config
+		wantErr bool
+	}{
+		{"distinct", []*servergroup.Config{{Name: "a"}, {Name: "b"}}, false},
+		{"defaults are distinct", []*servergroup.Config{{}, {}}, false},
+		{"same name", []*servergroup.Config{{Name: "a"}, {Name: "b"}, {Name: "b"}}, true},
+		{"name equal to a default", []*servergroup.Config{{}, {Name: "sg-0"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateUniqueServerGroupNames(tc.groups); (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want error %t", err, tc.wantErr)
+			}
+		})
+	}
+}

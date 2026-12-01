@@ -188,7 +188,7 @@ func (p *ProxyStorage) ApplyConfig(c *proxyconfig.Config) error {
 	if c.CrossGroupDedup && len(apis) > 1 && c.CrossGroupOverlapProbe.Interval > 0 {
 		groups := make([]overlapGroup, len(apis))
 		for i, sg := range c.ServerGroups {
-			groups[i] = overlapGroup{name: sg.Name, api: apis[i]}
+			groups[i] = overlapGroup{name: sg.Name, query: newState.sgs[i].QueryUnmasked}
 		}
 		newState.overlapProbe = newOverlapProbe(groups, c.CrossGroupOverlapProbe)
 	}

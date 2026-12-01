@@ -12,19 +12,38 @@ import (
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/discovery/targetgroup"
 	"github.com/prometheus/prometheus/model/labels"
+
+	"github.com/pvlltvk/proxeus/pkg/promclient"
 )
 
 const groupTimeout = 300 * time.Millisecond
 
 // newTimeoutGroup serves backend behind a server group with the given timeout.
 // Handlers that block are released before the server closes.
-func newTimeoutGroup(t *testing.T, timeout time.Duration, backend func(w http.ResponseWriter, r *http.Request, release <-chan struct{})) *ServerGroup {
+func newTimeoutGroup(t *testing.T, timeout time.Duration, backend backendFunc) *ServerGroup {
+	t.Helper()
+	sg, err := newTimeoutGroupOf(t, &Config{Timeout: timeout}, backend)
+	if err != nil {
+		t.Fatalf("loadTargetGroupMap: %v", err)
+	}
+	return sg
+}
+
+type backendFunc func(w http.ResponseWriter, r *http.Request, release <-chan struct{})
+
+// newTimeoutGroupOf serves each backend as one target of a single static
+// target group, so the targets share their labels and are HA replicas.
+func newTimeoutGroupOf(t *testing.T, cfg *Config, backends ...backendFunc) (*ServerGroup, error) {
 	t.Helper()
 	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		backend(w, r, release)
-	}))
-	t.Cleanup(server.Close)
+	var targets []model.LabelSet
+	for _, backend := range backends {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			backend(w, r, release)
+		}))
+		t.Cleanup(server.Close)
+		targets = append(targets, model.LabelSet{model.AddressLabel: model.LabelValue(strings.TrimPrefix(server.URL, "http://"))})
+	}
 	t.Cleanup(func() { close(release) })
 
 	sg, err := NewServerGroup()
@@ -32,20 +51,12 @@ func newTimeoutGroup(t *testing.T, timeout time.Duration, backend func(w http.Re
 		t.Fatalf("failed to create servergroup: %v", err)
 	}
 	t.Cleanup(sg.Cancel)
-	if err := sg.ApplyConfig(&Config{
-		Scheme:     "http",
-		Timeout:    timeout,
-		HTTPConfig: HTTPClientConfig{DialTimeout: 200 * time.Millisecond},
-	}); err != nil {
+	cfg.Scheme = "http"
+	cfg.HTTPConfig.DialTimeout = 200 * time.Millisecond
+	if err := sg.ApplyConfig(cfg); err != nil {
 		t.Fatalf("failed to apply config: %v", err)
 	}
-	host := strings.TrimPrefix(server.URL, "http://")
-	if err := sg.loadTargetGroupMap(map[string][]*targetgroup.Group{
-		"x": {{Targets: []model.LabelSet{{model.AddressLabel: model.LabelValue(host)}}}},
-	}); err != nil {
-		t.Fatalf("loadTargetGroupMap: %v", err)
-	}
-	return sg
+	return sg, sg.loadTargetGroupMap(map[string][]*targetgroup.Group{"x": {{Targets: targets}}})
 }
 
 func hang(_ http.ResponseWriter, r *http.Request, release <-chan struct{}) {
@@ -110,7 +121,7 @@ func drain(ss interface {
 }
 
 func TestGroupTimeoutCutsOffBackend(t *testing.T) {
-	backends := map[string]func(http.ResponseWriter, *http.Request, <-chan struct{}){
+	backends := map[string]backendFunc{
 		"no_answer":    hang,
 		"stalled_body": stallBody,
 	}
@@ -182,5 +193,57 @@ func TestGroupTimeoutFastBackendSucceeds(t *testing.T) {
 	}
 	if err := ss.Err(); err != nil || n != 1 {
 		t.Fatalf("got %d series, err %v; want 1, nil", n, err)
+	}
+}
+
+func answerUp(w http.ResponseWriter, r *http.Request, _ <-chan struct{}) {
+	w.Header().Set("Content-Type", "application/json")
+	if strings.HasSuffix(r.URL.Path, "/values") {
+		_, _ = w.Write([]byte(`{"status":"success","data":["node"]}`))
+		return
+	}
+	_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up"},"value":[60,"1"]}]}}`))
+}
+
+func TestGroupTimeoutDropsOnlyTheHungReplica(t *testing.T) {
+	sg, err := newTimeoutGroupOf(t, &Config{Timeout: groupTimeout}, answerUp, hang)
+	if err != nil {
+		t.Fatalf("loadTargetGroupMap: %v", err)
+	}
+	if !sg.SingleBucket() {
+		t.Fatal("test needs both targets in one HA bucket")
+	}
+	for _, method := range []string{"Query", "LabelValues"} {
+		t.Run(method, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			began := time.Now()
+			err := groupCalls()[method](ctx, sg)
+			if took := time.Since(began); took > groupTimeout+500*time.Millisecond {
+				t.Fatalf("call took %s, want about the group timeout %s", took, groupTimeout)
+			}
+			if err != nil {
+				t.Fatalf("the healthy replica answered, yet the group failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestGroupTimeoutBoundsLabelFilterSync(t *testing.T) {
+	done := make(chan error, 1)
+	go func() {
+		_, err := newTimeoutGroupOf(t, &Config{
+			Timeout:           groupTimeout,
+			LabelFilterConfig: &promclient.LabelFilterConfig{DynamicLabels: []string{"job"}},
+		}, hang)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "group timeout") {
+			t.Fatalf("got %v, want the label_filter sync to fail on the group timeout", err)
+		}
+	case <-time.After(groupTimeout + 2*time.Second):
+		t.Fatal("label_filter sync against a hung backend did not end at the group timeout")
 	}
 }

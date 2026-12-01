@@ -276,7 +276,7 @@ func (c *OverlapProbeConfig) UnmarshalYAML(unmarshal func(interface{}) error) er
 	if c.Interval < 0 {
 		return fmt.Errorf("cross_group_overlap_probe.interval: must not be negative")
 	}
-	if _, err := parser.ParseMetricSelector(c.Selector); err != nil {
+	if _, err := probeSelector(c.Selector); err != nil {
 		return fmt.Errorf("cross_group_overlap_probe.selector: %w", err)
 	}
 	if len(c.By) == 0 {
@@ -294,11 +294,26 @@ func (c *OverlapProbeConfig) UnmarshalYAML(unmarshal func(interface{}) error) er
 // the AST so label names that need quoting get it. Selector was validated at
 // load; an unparsable one yields "".
 func (c OverlapProbeConfig) Query() string {
-	sel, err := parser.ParseExpr(c.Selector)
+	sel, err := probeSelector(c.Selector)
 	if err != nil {
 		return ""
 	}
 	return (&parser.AggregateExpr{Op: parser.COUNT, Grouping: c.By, Expr: sel}).String()
+}
+
+// probeSelector parses s the way the probe query will use it: as an
+// expression, which unlike ParseMetricSelector rejects a selector whose
+// matchers all match the empty string.
+func probeSelector(s string) (*parser.VectorSelector, error) {
+	expr, err := parser.ParseExpr(s)
+	if err != nil {
+		return nil, err
+	}
+	sel, ok := expr.(*parser.VectorSelector)
+	if !ok {
+		return nil, fmt.Errorf("%q is not a series selector", s)
+	}
+	return sel, nil
 }
 
 // Validate checks the cross-group flag dependencies. CrossGroupDedupMetadata,
@@ -338,6 +353,24 @@ func (c *ProxeusConfig) Validate() error {
 		if err := ValidateUniqueServerGroupLabels(c.ServerGroups); err != nil {
 			return err
 		}
+	}
+	return validateUniqueServerGroupNames(c.ServerGroups)
+}
+
+// validateUniqueServerGroupNames rejects two groups with the same effective
+// name, default sg-<ordinal> names included: metrics identify groups by name,
+// so two of them would share one series.
+func validateUniqueServerGroupNames(groups []*servergroup.Config) error {
+	seen := make(map[string]int, len(groups))
+	for i, cfg := range groups {
+		name := cfg.Name
+		if name == "" {
+			name = fmt.Sprintf("sg-%d", i)
+		}
+		if j, ok := seen[name]; ok {
+			return fmt.Errorf("server_groups[%d] and server_groups[%d] are both named %q: names must be unique", j, i, name)
+		}
+		seen[name] = i
 	}
 	return nil
 }

@@ -192,7 +192,9 @@ type Config struct {
 	// Timeout, if non-zero, bounds every request to this group's backends,
 	// from sending it to reading the whole response body. A request it cuts
 	// off fails like an unreachable backend: a partial-response warning when
-	// cross_group_partial_response is on, a query error otherwise.
+	// cross_group_partial_response is on, a query error otherwise. Each target
+	// is timed on its own, so a hung HA replica does not fail the group while
+	// another replica answers.
 	Timeout time.Duration `yaml:"timeout,omitempty"`
 	// timeoutSet tells an explicit `timeout: 0` (no group timeout) from an
 	// absent key, which DefaultTimeout may fill in.
