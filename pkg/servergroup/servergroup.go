@@ -399,6 +399,8 @@ func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgrou
 					apiClient = &promclient.PromAPIRemoteRead{apiClient, remoteStorageClient}
 				}
 
+				apiClient = newTimeoutAPI(apiClient, s.Cfg.Timeout)
+
 				// Optionally add time range layers
 				if s.Cfg.AbsoluteTimeRangeConfig != nil {
 					apiClient = &promclient.AbsoluteTimeFilter{
@@ -664,61 +666,40 @@ func (s *ServerGroup) SingleBucket() bool {
 
 // GetValue loads the raw data for a given set of matchers in the time range
 func (s *ServerGroup) GetValue(ctx context.Context, start, end time.Time, matchers []*labels.Matcher) storage.SeriesSet {
-	return s.seriesSetWithTimeout(ctx, func(ctx context.Context) storage.SeriesSet {
-		return s.State().apiClient.GetValue(ctx, start, end, matchers)
-	})
+	return s.State().apiClient.GetValue(ctx, start, end, matchers)
 }
 
 // Query performs a query for the given time.
 func (s *ServerGroup) Query(ctx context.Context, query string, ts time.Time) storage.SeriesSet {
-	return s.seriesSetWithTimeout(ctx, func(ctx context.Context) storage.SeriesSet {
-		return s.State().apiClient.Query(ctx, query, ts)
-	})
+	return s.State().apiClient.Query(ctx, query, ts)
 }
 
 // QueryRange performs a query for the given range.
 func (s *ServerGroup) QueryRange(ctx context.Context, query string, r v1.Range) storage.SeriesSet {
-	return s.seriesSetWithTimeout(ctx, func(ctx context.Context) storage.SeriesSet {
-		return s.State().apiClient.QueryRange(ctx, query, r)
-	})
+	return s.State().apiClient.QueryRange(ctx, query, r)
 }
 
 // LabelValues performs a query for the values of the given label.
 func (s *ServerGroup) LabelValues(ctx context.Context, label string, matchers []string, startTime time.Time, endTime time.Time) (model.LabelValues, v1.Warnings, error) {
-	ctx, cancel := s.withTimeout(ctx)
-	defer cancel()
-	v, w, err := s.State().apiClient.LabelValues(ctx, label, matchers, startTime, endTime)
-	return v, w, timeoutErr(ctx, err)
+	return s.State().apiClient.LabelValues(ctx, label, matchers, startTime, endTime)
 }
 
 // LabelNames returns all the unique label names present in the block in sorted order.
 func (s *ServerGroup) LabelNames(ctx context.Context, matchers []string, startTime time.Time, endTime time.Time) ([]string, v1.Warnings, error) {
-	ctx, cancel := s.withTimeout(ctx)
-	defer cancel()
-	v, w, err := s.State().apiClient.LabelNames(ctx, matchers, startTime, endTime)
-	return v, w, timeoutErr(ctx, err)
+	return s.State().apiClient.LabelNames(ctx, matchers, startTime, endTime)
 }
 
 // Series finds series by label matchers.
 func (s *ServerGroup) Series(ctx context.Context, matches []string, startTime, endTime time.Time) ([]model.LabelSet, v1.Warnings, error) {
-	ctx, cancel := s.withTimeout(ctx)
-	defer cancel()
-	v, w, err := s.State().apiClient.Series(ctx, matches, startTime, endTime)
-	return v, w, timeoutErr(ctx, err)
+	return s.State().apiClient.Series(ctx, matches, startTime, endTime)
 }
 
 // Metadata returns metadata about metrics currently scraped by the metric name.
 func (s *ServerGroup) Metadata(ctx context.Context, metric, limit string) (map[string][]v1.Metadata, error) {
-	ctx, cancel := s.withTimeout(ctx)
-	defer cancel()
-	v, err := s.State().apiClient.Metadata(ctx, metric, limit)
-	return v, timeoutErr(ctx, err)
+	return s.State().apiClient.Metadata(ctx, metric, limit)
 }
 
 // QueryExemplars performs a query for exemplars by the given query and time range.
 func (s *ServerGroup) QueryExemplars(ctx context.Context, query string, startTime, endTime time.Time) ([]v1.ExemplarQueryResult, error) {
-	ctx, cancel := s.withTimeout(ctx)
-	defer cancel()
-	v, err := s.State().apiClient.QueryExemplars(ctx, query, startTime, endTime)
-	return v, timeoutErr(ctx, err)
+	return s.State().apiClient.QueryExemplars(ctx, query, startTime, endTime)
 }
