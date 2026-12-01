@@ -39,6 +39,9 @@ type proxyStorageState struct {
 	sgs    []*servergroup.ServerGroup
 	client promclient.API
 	cfg    *proxyconfig.Config
+
+	overlapProbe     *overlapProbe
+	stopOverlapProbe context.CancelFunc
 }
 
 // Ready blocks until all servergroups are ready
@@ -56,6 +59,9 @@ func (p *proxyStorageState) Ready() {
 
 // Cancel this state
 func (p *proxyStorageState) Cancel() {
+	if p.stopOverlapProbe != nil {
+		p.stopOverlapProbe()
+	}
 	for _, sg := range p.sgs {
 		sg.Cancel()
 	}
@@ -178,7 +184,20 @@ func (p *ProxyStorage) ApplyConfig(c *proxyconfig.Config) error {
 
 	newState.client = promclient.NewTimeTruncate(multiAPI)
 
-	newState.Ready()        // Wait for the newstate to be ready
+	newState.Ready() // Wait for the newstate to be ready
+	if c.CrossGroupDedup && len(apis) > 1 && c.CrossGroupOverlapProbe.Interval > 0 {
+		groups := make([]overlapGroup, len(apis))
+		for i, sg := range c.ServerGroups {
+			groups[i] = overlapGroup{name: sg.Name, api: apis[i]}
+		}
+		newState.overlapProbe = newOverlapProbe(groups, c.CrossGroupOverlapProbe)
+	}
+	claimOverlapGauges(newState.overlapProbe)
+	if newState.overlapProbe != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		newState.stopOverlapProbe = cancel
+		go newState.overlapProbe.run(ctx)
+	}
 	p.state.Store(newState) // Store the new state
 	if oldState != nil {
 		oldState.Cancel() // Cancel the old one
