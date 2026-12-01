@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/storage"
 	"github.com/sirupsen/logrus"
 
 	proxyconfig "github.com/pvlltvk/proxeus/pkg/config"
-	"github.com/pvlltvk/proxeus/pkg/promclient"
 )
 
 // overlapExamples is how many shared targets a warning names per pair.
@@ -19,7 +19,9 @@ const overlapExamples = 10
 
 type overlapGroup struct {
 	name string
-	api  promclient.API
+	// query must return the group's errors: a group that ignore_error or
+	// downgrade_error turn into an empty answer would read as holding nothing.
+	query func(ctx context.Context, query string, ts time.Time) storage.SeriesSet
 }
 
 // overlapProbe finds targets that more than one server_group still holds
@@ -74,7 +76,7 @@ func (p *overlapProbe) tick(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sets[i], errs[i] = p.targets(ctx, g.api)
+			sets[i], errs[i] = p.targets(ctx, g.query)
 		}()
 	}
 	wg.Wait()
@@ -110,8 +112,8 @@ func (p *overlapProbe) tick(ctx context.Context) {
 
 // targets runs the probe query on one group and returns the `by` label sets
 // it answered with.
-func (p *overlapProbe) targets(ctx context.Context, api promclient.API) (map[string]struct{}, error) {
-	ss := api.Query(ctx, p.query, time.Now())
+func (p *overlapProbe) targets(ctx context.Context, query func(context.Context, string, time.Time) storage.SeriesSet) (map[string]struct{}, error) {
+	ss := query(ctx, p.query, time.Now())
 	out := map[string]struct{}{}
 	b := labels.NewScratchBuilder(len(p.cfg.By))
 	for ss.Next() {

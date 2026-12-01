@@ -105,6 +105,8 @@ type ServerGroupState struct {
 	// in the order of Targets.
 	BaseURLs  []string
 	apiClient promclient.API
+	// unmaskedClient is apiClient without ignore_error and downgrade_error.
+	unmaskedClient promclient.API
 	// buckets is the number of distinct label sets added to target results:
 	// targets with identical labels are HA replicas, the rest are shards.
 	buckets int
@@ -502,6 +504,7 @@ func (s *ServerGroup) loadTargetGroupMap(targetGroupMap map[string][]*targetgrou
 		ctx:       ctx,
 		ctxCancel: ctxCancel,
 	}
+	newState.unmaskedClient = newState.apiClient
 
 	if s.Cfg.IgnoreError {
 		newState.apiClient = &promclient.IgnoreErrorAPI{newState.apiClient}
@@ -672,6 +675,13 @@ func (s *ServerGroup) GetValue(ctx context.Context, start, end time.Time, matche
 // Query performs a query for the given time.
 func (s *ServerGroup) Query(ctx context.Context, query string, ts time.Time) storage.SeriesSet {
 	return s.State().apiClient.Query(ctx, query, ts)
+}
+
+// QueryUnmasked is Query with the group's errors kept even when ignore_error
+// or downgrade_error hide them from queries, for callers that must tell a
+// failed group from one with no data.
+func (s *ServerGroup) QueryUnmasked(ctx context.Context, query string, ts time.Time) storage.SeriesSet {
+	return s.State().unmaskedClient.Query(ctx, query, ts)
 }
 
 // QueryRange performs a query for the given range.

@@ -1049,3 +1049,26 @@ func TestHTTPClientBoundsBodyByQueryBudget(t *testing.T) {
 		t.Fatalf("without a budget: read %d bytes, err %v", len(body), err)
 	}
 }
+
+func TestQueryUnmaskedKeepsMaskedErrors(t *testing.T) {
+	unavailable := func(w http.ResponseWriter, _ *http.Request, _ <-chan struct{}) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+	for name, cfg := range map[string]*Config{
+		"ignore_error":    {IgnoreError: true},
+		"downgrade_error": {DowngradeError: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sg, err := newTimeoutGroupOf(t, cfg, unavailable)
+			if err != nil {
+				t.Fatalf("loadTargetGroupMap: %v", err)
+			}
+			if err := drain(sg.Query(context.Background(), "up", time.Unix(60, 0))); err != nil {
+				t.Fatalf("Query: %v, want the error hidden by %s", err, name)
+			}
+			if err := drain(sg.QueryUnmasked(context.Background(), "up", time.Unix(60, 0))); err == nil {
+				t.Fatal("QueryUnmasked hid the group's error")
+			}
+		})
+	}
+}

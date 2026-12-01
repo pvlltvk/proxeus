@@ -4,6 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -46,7 +51,7 @@ func newTestProbe(t *testing.T, stubs ...*probeStub) *overlapProbe {
 	t.Helper()
 	groups := make([]overlapGroup, len(stubs))
 	for i, s := range stubs {
-		groups[i] = overlapGroup{name: string(rune('a' + i)), api: s}
+		groups[i] = overlapGroup{name: string(rune('a' + i)), query: s.Query}
 	}
 	p := newOverlapProbe(groups, proxyconfig.DefaultOverlapProbeConfig)
 	claimOverlapGauges(p)
@@ -102,14 +107,14 @@ func TestOverlapProbe_FailedGroupKeepsLastValueAndCounts(t *testing.T) {
 
 	failures := testutil.ToFloat64(crossGroupOverlapProbeFailures.WithLabelValues("b"))
 	b.fail(errors.New("down"))
-	a.targets = nil // a's own answer changes; b's last answer must still count
+	a.targets = [][2]string{{"node", "1"}} // a's own answer changes; b's last answer must still count
 	p.tick(context.Background())
 
 	if got := testutil.ToFloat64(crossGroupOverlapProbeFailures.WithLabelValues("b")) - failures; got != 1 {
 		t.Errorf("failures for b rose by %v, want 1", got)
 	}
-	if got := overlapValue("a", "b"); got != 0 {
-		t.Errorf("a/b = %v, want 0: a now holds nothing, b keeps its last set", got)
+	if got := overlapValue("a", "b"); got != 1 {
+		t.Errorf("a/b = %v, want 1: a's new set against b's last one", got)
 	}
 }
 
@@ -133,16 +138,45 @@ func TestOverlapProbe_SupersededProbeDoesNotWrite(t *testing.T) {
 	}
 }
 
-func TestOverlapProbe_StartsOnlyWhereItMeansSomething(t *testing.T) {
-	const tmpl = `
+// probeBackend answers the probe query with one shared target and counts
+// how often it was asked.
+func probeBackend(t *testing.T) (host string, probes *atomic.Int32) {
+	t.Helper()
+	probes = &atomic.Int32{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasPrefix(r.FormValue("query"), "count by") {
+			probes.Add(1)
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"job":"node","instance":"1"},"value":[60,"1"]}]}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	}))
+	t.Cleanup(server.Close)
+	return strings.TrimPrefix(server.URL, "http://"), probes
+}
+
+func applyProbeConfig(t *testing.T, ps *ProxyStorage, dedup bool, interval string, hosts map[string]string) {
+	t.Helper()
+	doc := sprintfConfig(`
 proxeus:
   cross_group_dedup: %t
   cross_group_overlap_probe: {interval: %s}
   server_groups:
-`
-	group := func(name string) string {
-		return "    - name: " + name + "\n      static_configs: [{targets: ['127.0.0.1:1']}]\n      labels: {backend: " + name + "}\n"
+`, dedup, interval)
+	for _, name := range slices.Sorted(maps.Keys(hosts)) {
+		doc += "    - name: " + name + "\n      static_configs: [{targets: ['" + hosts[name] + "']}]\n      labels: {backend: " + name + "}\n"
 	}
+	cfg := &proxyconfig.Config{ProxeusConfig: proxyconfig.DefaultProxeusConfig}
+	if err := yaml.UnmarshalStrict([]byte(doc), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.ApplyConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOverlapProbe_StartsOnlyWhereItMeansSomething(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		dedup    bool
@@ -156,24 +190,45 @@ proxeus:
 		{"interval 0", true, "0s", []string{"a", "b"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			doc := sprintfConfig(tmpl, tc.dedup, tc.interval)
+			hosts := map[string]string{}
+			var probes []*atomic.Int32
 			for _, g := range tc.groups {
-				doc += group(g)
-			}
-			cfg := &proxyconfig.Config{ProxeusConfig: proxyconfig.DefaultProxeusConfig}
-			if err := yaml.UnmarshalStrict([]byte(doc), cfg); err != nil {
-				t.Fatal(err)
+				host, n := probeBackend(t)
+				hosts[g] = host
+				probes = append(probes, n)
 			}
 			ps, err := NewProxyStorage(func(int64) int64 { return 0 })
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := ps.ApplyConfig(cfg); err != nil {
-				t.Fatal(err)
+			applyProbeConfig(t, ps, tc.dedup, tc.interval, hosts)
+			t.Cleanup(func() { ps.GetState().Cancel() })
+
+			if !tc.want {
+				time.Sleep(300 * time.Millisecond)
+				for i, n := range probes {
+					if got := n.Load(); got != 0 {
+						t.Errorf("group %s probed %d times, want none", tc.groups[i], got)
+					}
+				}
+				if n := testutil.CollectAndCount(crossGroupOverlapTargets); n != 0 {
+					t.Errorf("%d gauge series, want none", n)
+				}
+				return
 			}
-			t.Cleanup(ps.GetState().Cancel)
-			if got := ps.GetState().overlapProbe != nil; got != tc.want {
-				t.Fatalf("probe running = %t, want %t", got, tc.want)
+
+			deadline := time.Now().Add(5 * time.Second)
+			for testutil.CollectAndCount(crossGroupOverlapTargets) == 0 && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if got := overlapValue("a", "b"); got != 1 {
+				t.Fatalf("a/b = %v, want 1 from the probe's first tick", got)
+			}
+
+			// A reload that turns the probe off takes its gauges with it.
+			applyProbeConfig(t, ps, false, tc.interval, hosts)
+			if n := testutil.CollectAndCount(crossGroupOverlapTargets); n != 0 {
+				t.Fatalf("%d gauge series after the probe was turned off, want none", n)
 			}
 		})
 	}
