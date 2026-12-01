@@ -276,6 +276,17 @@ func TestPartialResponse_CounterOncePerRequestPerGroup(t *testing.T) {
 		t.Fatalf("a strict request that failed moved the counter by %v, want 0", got)
 	}
 
+	// sum(x) drops the failed group, then a selector only that group can
+	// match fails the whole query: no partial answer was given.
+	before = testutil.ToFloat64(counter)
+	code, _ = serveAPI(t, h.handler, http.MethodGet, "/api/v1/query", traceForm("/api/v1/query", `sum(x) + count(x{backend="second"})`))
+	if code == http.StatusOK {
+		t.Fatal("query needing only the failed group succeeded")
+	}
+	if got := testutil.ToFloat64(counter) - before; got != 0 {
+		t.Fatalf("a failed query moved the counter by %v, want 0", got)
+	}
+
 	before = testutil.ToFloat64(counter)
 	if code, _ = serveAPI(t, h.handler, http.MethodGet, "/api/v1/series", url.Values{"match[]": {"x"}}); code != http.StatusOK {
 		t.Fatalf("series: status %d", code)
